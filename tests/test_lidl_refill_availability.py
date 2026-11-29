@@ -1,9 +1,10 @@
 import asyncio
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from core.database import Database
+from core.database import Database, RechargeLockedError
 from core.lidl_refill import assess_refill, inspect_selenium
 from plugins.lidl_connect import LidlConnectWatcher
 
@@ -249,3 +250,26 @@ def test_sim_switch_after_click_keeps_unknown_and_prevents_retry(tmp_path):
     assert db.get_unresolved_recharges()[0].status == 'UNKNOWN'
     assert asyncio.run(watcher.run()).recharge_status == 'BLOCKED'
     button.click.assert_awaited_once()
+
+
+def test_lidl_success_guard_is_one_minute_and_unresolved_remains_blocking(tmp_path):
+    watcher, db, _, _, button, _ = browser_watcher(tmp_path)
+    assert watcher.recharge_guard_seconds == 60
+    now = datetime(2026, 11, 29, 12, 0, 0)
+    provider, username = watcher.provider_name, watcher.username
+    with patch('core.database.datetime', wraps=datetime) as clock:
+        clock.now.return_value = now
+        first = db.begin_recharge(provider, username)
+        assert db.set_recharge_status(first, 'SUCCESS') == 'SUCCESS'
+        clock.now.return_value = now + timedelta(seconds=59)
+        with pytest.raises(RechargeLockedError):
+            db.begin_recharge(provider, username, watcher.recharge_guard_seconds)
+        clock.now.return_value = now + timedelta(seconds=61)
+        second = db.begin_recharge(provider, username, watcher.recharge_guard_seconds)
+        clock.now.return_value = now + timedelta(days=1)
+        with pytest.raises(RechargeLockedError):
+            db.begin_recharge(provider, username, watcher.recharge_guard_seconds)
+        assert db.set_recharge_status(second, 'UNKNOWN') == 'UNKNOWN'
+        with pytest.raises(RechargeLockedError):
+            db.begin_recharge(provider, username, watcher.recharge_guard_seconds)
+    button.click.assert_not_awaited()

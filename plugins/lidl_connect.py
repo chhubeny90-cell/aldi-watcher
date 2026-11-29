@@ -49,7 +49,7 @@ class LidlConnectWatcher(BaseWatcher):
         if refill_mode not in {"available", "needed"}:
             raise ValueError("LIDL_REFILL_MODE must be available or needed")
         self.refill_mode = refill_mode
-        self.recharge_guard_seconds = 1800
+        self.recharge_guard_seconds = 60  # Minimum after confirmed SUCCESS; unresolved operations still block.
         self.keep_session = keep_session
         target = os.getenv("LIDL_EXPECTED_MSISDN", "") if expected_msisdn is None else expected_msisdn
         self._expected_msisdn = normalize_phone(target)

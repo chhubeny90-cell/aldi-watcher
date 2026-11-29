@@ -140,10 +140,11 @@ zuordnen; mehrere Signale werden zusammengefasst und umgehen weder Mindestabstan
 noch Fehler-Backoff noch Journal-/Buchungsregeln. Kein zweiter Buchungsprozess.
 Der bestehende ALDI-Mailworkflow wird dadurch nicht an LIDL angeschlossen.
 
-Die unveränderte 1800-Sekunden-Sperre nach erfolgreicher LIDL-Buchung verhindert
-derzeit schnelle wiederholte Nachbuchungen. Vor einer Verkürzung braucht es
-einen belastbaren frischen Volumen-/Transaktionsabgleich. Diese Optimierung
-garantiert weder unterbrechungsfreies Highspeed noch aktivierten Dauerbetrieb.
+Die LIDL-Sperre nach bestätigtem SUCCESS beträgt im Entwicklungszweig 60 Sekunden.
+PENDING und UNKNOWN bleiben unabhängig vom Zeitablauf gesperrt. Die 60 Sekunden
+sind nur ein Mindestabstand, keine Freigabe zur Buchung. Vor einer Live-Aktivierung
+bleiben ein belastbarer frischer Volumen-/Transaktionsabgleich und die
+Anbieterfreigabe erforderlich. Keine Garantie für unterbrechungsfreies Highspeed.
 
 ## Tests
 
