@@ -255,10 +255,36 @@ class LidlConnectWatcher(BaseWatcher):
                     or not re.search(r"\b(?:nachgebucht|gebucht)\b", text, re.I)
                     or re.search(r"\b(?:nicht|fehlgeschlagen|Fehler)\b", text, re.I)):
                 raise RechargeUnknownError("Lidl confirmation is not specific to a successful 1-GB refill")
+            # A fresh success notice alone cannot prove that the account's
+            # displayed allowance has been updated. The provider warns of lag.
+            # Do not retry the booking; unresolved outcomes stay journal-locked.
+            after = await asyncio.wait_for(self._pw_check_usage(), timeout=20)
+            if (not await self._pw_verify_account()
+                    or not self._volume_change_consistent_with_refill(usage, after)):
+                raise RechargeUnknownError("Lidl post-booking allowance not reconciled")
             return True
         except Exception:
             # No retry, API fallback or second click after an uncertain side effect.
             raise RechargeUnknownError("Lidl browser booking outcome is unknown") from None
+
+    @staticmethod
+    def _volume_change_consistent_with_refill(before, after):
+        """Conservative offline predicate; not a provider transaction lookup."""
+        try:
+            used_before, total_before = before["used_mb"], before["total_mb"]
+            used_after, total_after = after["used_mb"], after["total_mb"]
+            values = (used_before, total_before, used_after, total_after)
+            if any(isinstance(v, bool) or not isinstance(v, (int, float))
+                   or not math.isfinite(v) for v in values):
+                return False
+            if not (0 <= used_before <= total_before and 0 <= used_after <= total_after):
+                return False
+            delta = total_after - total_before
+            return (any(math.isclose(delta, size, rel_tol=0, abs_tol=1e-6)
+                        for size in (1000, 1024))
+                    and total_after - used_after > total_before - used_before)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
 
     # ==================== PUBLIC METHODS ====================
 

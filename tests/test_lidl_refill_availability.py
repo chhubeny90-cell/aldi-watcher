@@ -97,12 +97,13 @@ def test_browser_rejects_unsafe_candidate(tmp_path, kind):
 
 
 def test_live_run_persists_pending_before_one_click_and_confirms(tmp_path):
-    watcher, db, _, _, button, success = browser_watcher(tmp_path)
+    watcher, db, page, _, button, success = browser_watcher(tmp_path)
     watcher.check_usage = AsyncMock(return_value={'used_mb': 1, 'total_mb': 1000, **ELIGIBLE})
     async def click(**kwargs):
         assert len(db.get_unresolved_recharges()) == 1
         assert db.get_unresolved_recharges()[0].status == 'PENDING'
         success.is_visible.return_value = True
+        page.text_content.return_value = '990 MB von 2024 MB'
     button.click.side_effect = click
     result = asyncio.run(watcher.run())
     assert result.should_recharge and result.recharge_triggered
@@ -273,3 +274,34 @@ def test_lidl_success_guard_is_one_minute_and_unresolved_remains_blocking(tmp_pa
         with pytest.raises(RechargeLockedError):
             db.begin_recharge(provider, username, watcher.recharge_guard_seconds)
     button.click.assert_not_awaited()
+
+
+@pytest.mark.parametrize('after', ['990 MB von 1000 MB', '990 MB von 1500 MB',
+                                    '2014 MB von 2024 MB', '990 MB von 3048 MB'])
+def test_fresh_notice_without_consistent_volume_keeps_unknown(tmp_path, after):
+    watcher, db, page, _, button, success = browser_watcher(tmp_path)
+    watcher.check_usage = AsyncMock(return_value={'used_mb': 990, 'total_mb': 1000, **ELIGIBLE})
+    async def click(**kwargs):
+        success.is_visible.return_value = True
+        page.text_content.return_value = after
+    button.click.side_effect = click
+    first = asyncio.run(watcher.run())
+    assert first.recharge_status == 'UNKNOWN'
+    assert db.get_unresolved_recharges()[0].status == 'UNKNOWN'
+    assert asyncio.run(watcher.run()).recharge_status == 'BLOCKED'
+    button.click.assert_awaited_once()
+
+
+@pytest.mark.parametrize('delta', [1000, 1024])
+def test_volume_reconciliation_accepts_exact_one_gb_and_increased_remaining(delta):
+    before = {'used_mb': 990, 'total_mb': 1000}
+    after = {'used_mb': 1000, 'total_mb': 1000 + delta}
+    assert LidlConnectWatcher._volume_change_consistent_with_refill(before, after)
+
+
+@pytest.mark.parametrize('after', [{}, {'used_mb': True, 'total_mb': 2024},
+                                  {'used_mb': float('nan'), 'total_mb': 2024},
+                                  {'used_mb': -1, 'total_mb': 2024}])
+def test_volume_reconciliation_rejects_invalid_values(after):
+    assert not LidlConnectWatcher._volume_change_consistent_with_refill(
+        {'used_mb': 990, 'total_mb': 1000}, after)

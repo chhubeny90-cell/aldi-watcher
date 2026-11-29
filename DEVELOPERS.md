@@ -142,9 +142,14 @@ Der bestehende ALDI-Mailworkflow wird dadurch nicht an LIDL angeschlossen.
 
 Die LIDL-Sperre nach bestätigtem SUCCESS beträgt im Entwicklungszweig 60 Sekunden.
 PENDING und UNKNOWN bleiben unabhängig vom Zeitablauf gesperrt. Die 60 Sekunden
-sind nur ein Mindestabstand, keine Freigabe zur Buchung. Vor einer Live-Aktivierung
-bleiben ein belastbarer frischer Volumen-/Transaktionsabgleich und die
-Anbieterfreigabe erforderlich. Keine Garantie für unterbrechungsfreies Highspeed.
+sind nur ein Mindestabstand, keine Freigabe zur Buchung. Im Entwicklungszweig
+folgt auf die neue spezifische Erfolgsmeldung eine frische, erneut
+SIM-verifizierte Verbrauchsabfrage (max. 20 Sekunden). Nur ein Gesamtkontingent-
+Anstieg um 1000 oder 1024 MB und zugleich mehr Restvolumen werden als
+konsistent gewertet. Andernfalls bleibt der Vorgang UNKNOWN, auch bei
+verzögerter Anzeige. Diese konservative Heuristik ist kein offizieller
+Transaktionsnachweis. Separater Paket-/Vorgangsbeleg, echte Konto-Abnahme und
+Anbieterfreigabe fehlen weiterhin. Keine Garantie für unterbrechungsfreies Highspeed.
 
 ## Tests
 

@@ -109,7 +109,11 @@ Preis, Sitzung, Tarif oder DOM unklar: keine Buchung. Eine Bestätigung muss neu
 erscheinen und ausdrücklich eine erfolgreiche 1-GB-Buchung nennen.
 
 Timeout oder unklare Bestätigung: `UNKNOWN`, keine Wiederholung oder Kanalwechsel.
-Eine erfolgreiche Buchung sperrt weitere LIDL-Buchungen für 30 Minuten.
+Im Entwicklungszweig beträgt die Sperre nach bestätigtem SUCCESS 60 Sekunden;
+die zusätzliche frische Volumenprüfung muss konsistent mit einer 1-GB-Erhöhung
+sein. Andernfalls bleibt der Vorgang UNKNOWN. Das ist eine konservative
+Offline-Regel und ersetzt weder den offiziellen Transaktionsnachweis noch die
+Anbieterfreigabe. Die 60 Sekunden sind keine Live-Freigabe.
 Ungeklärte `PENDING`/`UNKNOWN` bleiben über Neustarts gesperrt, bis ihr tatsächliches
 Ergebnis überprüft und in der persistenten DB korrekt abgeglichen wurde.
 
