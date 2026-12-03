@@ -1,0 +1,726 @@
+{
+  "synthetic": true,
+  "cases": [
+    {
+      "case": "01",
+      "description": "Exakt 1024 MB sind nicht unter der Schwelle",
+      "attempts": [
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-01",
+            "event_id": "EVT-01",
+            "operation_id": "OP-01",
+            "remaining_mb": 1024,
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-01",
+                "offer_id": "OFFER-01",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "ALDI_TALK",
+              "sim_id": "SIM-01",
+              "event_id": "EVT-01",
+              "operation_id": "OP-01",
+              "offer_id": "OFFER-01",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "remaining_not_below_1024",
+            "simulated_action": false
+          }
+        }
+      ]
+    },
+    {
+      "case": "02",
+      "description": "Eindeutiges Gratisangebot und gebundener Beleg bei beiden Anbietern",
+      "attempts": [
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-02A",
+            "event_id": "EVT-02A",
+            "operation_id": "OP-02A",
+            "remaining_mb": 768,
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-02A",
+                "offer_id": "OFFER-02A",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "ALDI_TALK",
+              "sim_id": "SIM-02A",
+              "event_id": "EVT-02A",
+              "operation_id": "OP-02A",
+              "offer_id": "OFFER-02A",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "ZULÄSSIG",
+            "reason_code": "simulation_allowed",
+            "simulated_action": true
+          }
+        },
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "LIDL_CONNECT",
+            "sim_id": "SIM-02B",
+            "event_id": "EVT-02B",
+            "operation_id": "OP-02B",
+            "remaining_mb": 768,
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "LIDL_CONNECT",
+                "sim_id": "SIM-02B",
+                "offer_id": "OFFER-02B",
+                "volume": 1024,
+                "unit": "MB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "LIDL_CONNECT",
+              "sim_id": "SIM-02B",
+              "event_id": "EVT-02B",
+              "operation_id": "OP-02B",
+              "offer_id": "OFFER-02B",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "ZULÄSSIG",
+            "reason_code": "simulation_allowed",
+            "simulated_action": true
+          }
+        }
+      ]
+    },
+    {
+      "case": "03",
+      "description": "Fehlender Preis blockiert",
+      "attempts": [
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-03",
+            "event_id": "EVT-03",
+            "operation_id": "OP-03",
+            "remaining_mb": 768,
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-03",
+                "offer_id": "OFFER-03",
+                "volume": 1,
+                "unit": "GB",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "ALDI_TALK",
+              "sim_id": "SIM-03",
+              "event_id": "EVT-03",
+              "operation_id": "OP-03",
+              "offer_id": "OFFER-03",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "missing_or_invalid_price",
+            "simulated_action": false
+          }
+        }
+      ]
+    },
+    {
+      "case": "04",
+      "description": "Fremde SIM blockiert",
+      "attempts": [
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-04",
+            "event_id": "EVT-04",
+            "operation_id": "OP-04",
+            "remaining_mb": 768,
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-OTHER",
+                "offer_id": "OFFER-04",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "ALDI_TALK",
+              "sim_id": "SIM-04",
+              "event_id": "EVT-04",
+              "operation_id": "OP-04",
+              "offer_id": "OFFER-04",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "offer_binding_mismatch",
+            "simulated_action": false
+          }
+        }
+      ]
+    },
+    {
+      "case": "05",
+      "description": "Frühere Buchung ist PENDING",
+      "attempts": [
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-05",
+            "event_id": "EVT-05",
+            "operation_id": "OP-05",
+            "remaining_mb": 768,
+            "previous_statuses": [
+              "PENDING"
+            ],
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-05",
+                "offer_id": "OFFER-05",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "ALDI_TALK",
+              "sim_id": "SIM-05",
+              "event_id": "EVT-05",
+              "operation_id": "OP-05",
+              "offer_id": "OFFER-05",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "previous_booking_unresolved",
+            "simulated_action": false
+          }
+        }
+      ]
+    },
+    {
+      "case": "06",
+      "description": "Frühere Buchung ist UNKNOWN",
+      "attempts": [
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-06",
+            "event_id": "EVT-06",
+            "operation_id": "OP-06",
+            "remaining_mb": 768,
+            "previous_statuses": [
+              "UNKNOWN"
+            ],
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-06",
+                "offer_id": "OFFER-06",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "ALDI_TALK",
+              "sim_id": "SIM-06",
+              "event_id": "EVT-06",
+              "operation_id": "OP-06",
+              "offer_id": "OFFER-06",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "previous_booking_unresolved",
+            "simulated_action": false
+          }
+        }
+      ]
+    },
+    {
+      "case": "07",
+      "description": "Fehlender oder fremder Beleg blockiert auch bei Klick, Bestätigungsseite und Volumenzuwachs",
+      "attempts": [
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-07A",
+            "event_id": "EVT-07A",
+            "operation_id": "OP-07A",
+            "remaining_mb": 768,
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-07A",
+                "offer_id": "OFFER-07A",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "click_seen": true,
+            "confirmation_page_seen": true,
+            "observed_delta_mb": 1024
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "missing_synthetic_receipt",
+            "simulated_action": false
+          }
+        },
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-07B",
+            "event_id": "EVT-07B",
+            "operation_id": "OP-07B",
+            "remaining_mb": 768,
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-07B",
+                "offer_id": "OFFER-07B",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "ALDI_TALK",
+              "sim_id": "SIM-07B",
+              "event_id": "EVT-07B",
+              "operation_id": "OP-FOREIGN",
+              "offer_id": "OFFER-07B",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "invalid_completion_binding",
+            "simulated_action": false
+          }
+        },
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-07C",
+            "event_id": "EVT-07C",
+            "operation_id": "OP-07C",
+            "remaining_mb": 768,
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-07C",
+                "offer_id": "OFFER-07C",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "ALDI_TALK",
+              "sim_id": "SIM-OTHER",
+              "event_id": "EVT-07C",
+              "operation_id": "OP-07C",
+              "offer_id": "OFFER-07C",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "invalid_completion_binding",
+            "simulated_action": false
+          }
+        }
+      ]
+    },
+    {
+      "case": "08",
+      "description": "Identische event_id: Erstlauf und Wiederholung nutzen dasselbe Testjournal",
+      "attempts": [
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "LIDL_CONNECT",
+            "sim_id": "SIM-08",
+            "event_id": "EVT-08",
+            "operation_id": "OP-08",
+            "remaining_mb": 768,
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "LIDL_CONNECT",
+                "sim_id": "SIM-08",
+                "offer_id": "OFFER-08",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "LIDL_CONNECT",
+              "sim_id": "SIM-08",
+              "event_id": "EVT-08",
+              "operation_id": "OP-08",
+              "offer_id": "OFFER-08",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "ZULÄSSIG",
+            "reason_code": "simulation_allowed",
+            "simulated_action": true
+          }
+        },
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "LIDL_CONNECT",
+            "sim_id": "SIM-08",
+            "event_id": "EVT-08",
+            "operation_id": "OP-08",
+            "remaining_mb": 768,
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "LIDL_CONNECT",
+                "sim_id": "SIM-08",
+                "offer_id": "OFFER-08",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "LIDL_CONNECT",
+              "sim_id": "SIM-08",
+              "event_id": "EVT-08",
+              "operation_id": "OP-08",
+              "offer_id": "OFFER-08",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "already_processed",
+            "simulated_action": false
+          }
+        }
+      ]
+    },
+    {
+      "case": "09",
+      "description": "Zwei passende Gratisangebote sind mehrdeutig",
+      "attempts": [
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-09",
+            "event_id": "EVT-09",
+            "operation_id": "OP-09",
+            "remaining_mb": 768,
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-09",
+                "offer_id": "OFFER-09",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              },
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-09",
+                "offer_id": "OFFER-09-SECOND",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "ALDI_TALK",
+              "sim_id": "SIM-09",
+              "event_id": "EVT-09",
+              "operation_id": "OP-09",
+              "offer_id": "OFFER-09",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "ambiguous_free_offer",
+            "simulated_action": false
+          }
+        }
+      ]
+    },
+    {
+      "case": "10",
+      "description": "Fehlende, widersprüchliche, nicht künstliche oder kostenpflichtige Angaben sperren",
+      "attempts": [
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-10A",
+            "event_id": "EVT-10A",
+            "operation_id": "OP-10A",
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-10A",
+                "offer_id": "OFFER-10A",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "ALDI_TALK",
+              "sim_id": "SIM-10A",
+              "event_id": "EVT-10A",
+              "operation_id": "OP-10A",
+              "offer_id": "OFFER-10A",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "invalid_remaining",
+            "simulated_action": false
+          }
+        },
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-10B",
+            "event_id": "EVT-10B",
+            "operation_id": "OP-10B",
+            "remaining_mb": 768,
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-10B",
+                "offer_id": "OFFER-10B",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              },
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-10B",
+                "offer_id": "OFFER-10B",
+                "volume": 1,
+                "unit": "GB",
+                "price": "7.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "ALDI_TALK",
+              "sim_id": "SIM-10B",
+              "event_id": "EVT-10B",
+              "operation_id": "OP-10B",
+              "offer_id": "OFFER-10B",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "contradictory_offer_id",
+            "simulated_action": false
+          }
+        },
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-10C",
+            "event_id": "EVT-10C",
+            "operation_id": "OP-10C",
+            "remaining_mb": 768,
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-10C",
+                "offer_id": "OFFER-10C",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "ALDI_TALK",
+              "sim_id": "SIM-10C",
+              "event_id": "EVT-10C",
+              "operation_id": "OP-10C",
+              "offer_id": "OFFER-10C",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "invalid_previous_statuses",
+            "simulated_action": false
+          }
+        },
+        {
+          "event": {
+            "synthetic": false,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-10D",
+            "event_id": "EVT-10D",
+            "operation_id": "OP-10D",
+            "remaining_mb": 768,
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-10D",
+                "offer_id": "OFFER-10D",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.00",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "ALDI_TALK",
+              "sim_id": "SIM-10D",
+              "event_id": "EVT-10D",
+              "operation_id": "OP-10D",
+              "offer_id": "OFFER-10D",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "invalid_identity",
+            "simulated_action": false
+          }
+        },
+        {
+          "event": {
+            "synthetic": true,
+            "provider": "ALDI_TALK",
+            "sim_id": "SIM-10E",
+            "event_id": "EVT-10E",
+            "operation_id": "OP-10E",
+            "remaining_mb": 768,
+            "previous_statuses": [],
+            "offers": [
+              {
+                "provider": "ALDI_TALK",
+                "sim_id": "SIM-10E",
+                "offer_id": "OFFER-10E",
+                "volume": 1,
+                "unit": "GB",
+                "price": "0.01",
+                "currency": "EUR"
+              }
+            ],
+            "receipt": {
+              "synthetic": true,
+              "provider": "ALDI_TALK",
+              "sim_id": "SIM-10E",
+              "event_id": "EVT-10E",
+              "operation_id": "OP-10E",
+              "offer_id": "OFFER-10E",
+              "terminal_status": "COMPLETED"
+            }
+          },
+          "expected": {
+            "decision": "BLOCKIERT",
+            "reason_code": "no_free_offer",
+            "simulated_action": false
+          }
+        }
+      ]
+    }
+  ]
+}
