@@ -12,6 +12,8 @@ Varianten und `CREDENTIAL_ENCRYPTION_KEY` werden wiederverwendet. Zusätzlich:
   Rufnummer. Eine Login-Kennung oder maskierte Nummer genügt nicht.
 - `LIDL_REMAINING_SELECTOR`: sichtbarer, ausdrücklich als Restvolumen bezeichneter
   Wert, etwa „Restvolumen: 2.024 MB“. Ein Verbrauchswert wird nicht umgedeutet.
+  Der einzeln beschriftete Wert „Verfügbares Gesamtvolumen“ ist zulässig,
+  nicht die Fortschrittsanzeige „… GB / … GB“ oder eine ganze Kachel mit Buttons.
 - `LIDL_ACTIVE_TARIFF_SELECTOR`: ausschließlich der aktive Tarifname.
 - `LIDL_REFILL_OFFER_SELECTOR`: das einzelne kostenlose 1-GB-Unlimited-Angebot.
 - `LIDL_REFILL_BUTTON_SELECTOR`: Button innerhalb dieses Angebots.

@@ -18,6 +18,13 @@ Deshalb führen GitHub Actions und Watcher-Code keinen ALDI-Login, authentifizie
 4. Falls ein 1-GB-Angebot erscheint, prüfe den vollständigen Angebotskontext und Preis. Nur ein eindeutig für dieses Konto angezeigtes Angebot mit **genau 1 GB** und **0,00 €** besteht diese Preisprüfung. Ein fehlender Preis, „kostenlos“ ohne Betrag, ein positiver Betrag oder ein Hinweis auf Guthabenabzug bedeutet: **stoppen, nichts anklicken**.
 5. Prüfe, dass keine Kontosperre oder offene, ungeklärte Buchung angezeigt wird. Bei Sperre oder unklarem Zustand keine weiteren Loginversuche und keine Buchung.
 
+Die Portalansicht „Verbrauchsübersicht“ zeigt **„Noch … GB von … GB“**.
+Den aktiven Tarif und dessen Verlängerungsdatum separat unter
+**„Buchungsübersicht → Mein Tarif“** ablesen. Ein Datum neben dem
+Restvolumen oder unter „Meine Zusatz-Optionen“ ist nicht automatisch das
+Verlängerungsdatum des Haupttarifs. Ein Jahres-Paket ist nur ein Lesefall,
+kein Kandidat für kostenlose Nachbuchung.
+
 ### Einmalige manuelle Buchung
 
 Die Read-only-Prüfung kann ohne Buchung abgeschlossen werden. Eine Buchung ist ein eigener Schritt. Falls der Kontoinhaber nach Sichtprüfung selbst eine Buchung durchführen möchte, darf er höchstens einmal das eindeutig mit 0,00 € ausgezeichnete 1-GB-Angebot auswählen. Keine zweite Buchung für dieselbe Verbrauchsmail, kein Doppelklick und kein automatischer Retry. Bei Ladefehler, Timeout oder unklarem Ergebnis nicht erneut klicken.

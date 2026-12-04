@@ -56,12 +56,19 @@ def verify_account(text, expected):
 def parse_remaining(text):
     """Accept only explicitly labelled remaining volume, never a used/total tile."""
     text = " ".join(text.split())
+    # In the account overview, this specific heading denotes available volume.
+    # The app can show a decimal point; allow it only with 1–2 decimal digits
+    # and GB under this heading. A German dotted thousands group stays intact.
+    text = re.sub(
+        r"^(Verfügbares Gesamtvolumen\s*:?\s*)(\d+)\.(\d{1,2})(\s*GB)$",
+        r"\1\2,\3\4", text, flags=re.I,
+    )
     match = re.fullmatch(
-        r"(?:(?:Restvolumen|Verbleibend|Verfügbar|Noch verfügbar|Noch)\s*:?\s*)?"
+        r"(?:(?:Verfügbares Gesamtvolumen|Restvolumen|Verbleibend|Verfügbar|Noch verfügbar|Noch)\s*:?\s*)?"
         r"(?P<value>(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?)\s*(?P<unit>GB|MB)"
         r"(?:\s*(?:verbleibend|verfügbar|übrig|Restvolumen))?", text, re.I,
     )
-    if not match or not re.search(r"Restvolumen|Verbleibend|Verfügbar|Noch|übrig", text, re.I):
+    if not match or not re.search(r"Verfügbares Gesamtvolumen|Restvolumen|Verbleibend|Verfügbar|Noch|übrig", text, re.I):
         raise Blocked("remaining_volume_unverified")
     amount = Decimal(match["value"].replace(".", "").replace(",", "."))
     mb = amount * (1000 if match["unit"].upper() == "GB" else 1)

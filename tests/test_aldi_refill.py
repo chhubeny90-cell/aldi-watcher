@@ -113,10 +113,11 @@ def test_unlabelled_amount_must_not_be_mistaken_for_wallet_balance():
     assert result['refill_reason'] == 'price_unverified_or_paid'
 
 
-def test_annual_tariff_remains_blocked_even_with_low_wallet_balance():
+@pytest.mark.parametrize('annual_tariff', ['Jahres-Paket S', 'Jahres-Paket L'])
+def test_annual_tariff_remains_blocked_even_with_low_wallet_balance(annual_tariff):
     result = eligible(
         page_text='Guthaben 0,01 €',
-        active_tariff_text='Jahres-Paket S',
+        active_tariff_text=annual_tariff,
         offer_text='Guthaben 0,01 € 1 GB kostenlos nachbuchen 0,00 €',
     )
     assert result['refill_eligible'] is False

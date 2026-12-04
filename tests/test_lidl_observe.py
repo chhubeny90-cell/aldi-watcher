@@ -13,6 +13,8 @@ from core.database import Database
 @pytest.mark.parametrize("text,mb", [
     ("Restvolumen: 2.024 MB", 2024), ("Noch 2,024 GB verfügbar", 2024),
     ("0 MB verbleibend", 0), ("Verfügbar: 512,5 MB", 512.5),
+    ("Verfügbares Gesamtvolumen\n6,4 GB", 6400),
+    ("Verfügbares Gesamtvolumen\n6.41 GB", 6410),
 ])
 def test_explicit_remaining_volume(text, mb):
     result = observe.parse_remaining(text)
@@ -21,7 +23,10 @@ def test_explicit_remaining_volume(text, mb):
 
 
 @pytest.mark.parametrize("text", ["2024 MB", "2 GB von 50 GB", "Verbraucht: 2 GB",
-                                      "Restvolumen: -1 MB", "Noch NaN GB", "Noch 1 GB und 5 GB"])
+                                      "Restvolumen: -1 MB", "Noch NaN GB", "Noch 1 GB und 5 GB",
+                                      "Gesamtvolumen 25 GB", "Verfügbares Gesamtvolumen 6,4 GB / 25 GB",
+                                      "Verfügbares Gesamtvolumen 6,4 GB Datenvolumen dazubuchen",
+                                      "Verfügbares Gesamtvolumen 6.4 MB"])
 def test_used_total_ambiguous_and_invalid_tiles_are_not_remaining(text):
     with pytest.raises(observe.Blocked):
         observe.parse_remaining(text)
@@ -168,6 +173,19 @@ def test_manual_handoff_blocks_disabled_paid_and_unpriced_offers(enabled, offer)
     assert result["manual_refill_url"] is None
     for node in nodes.values():
         node.click.assert_not_awaited()
+
+
+def test_safari_available_volume_and_disabled_refill_are_not_a_booking_signal():
+    page, nodes = page_fixture(False, "1 GB / 1 GB Unlimited Refill 1 GB. "
+                              "Erster Refill automatisch. Danach kostenlos aufladbar.")
+    nodes["remaining"].inner_text.return_value = "Verfügbares Gesamtvolumen\n6,4 GB"
+    nodes["button"].inner_text.return_value = "Refill aktivieren"
+    result = asyncio.run(observe.inspect_page(
+        page, "015123456789", {key: key for key in observe.SELECTORS}))
+    assert result["remaining_mb"] == 6400
+    assert result["refill_available"] is False
+    assert result["manual_refill_url"] is None
+    nodes["button"].click.assert_not_awaited()
 
 
 
