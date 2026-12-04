@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
+from contextlib import closing
 from urllib.parse import urlsplit
 
 from core.credentials import get_credential
@@ -96,6 +98,36 @@ async def unique(root, selector):
     return element
 
 
+def manual_journal_reason(now=None):
+    """Check the existing local booking journal, never create or change one."""
+    path = Path(os.getenv("DB_PATH", ""))
+    try:
+        if not path.is_absolute():
+            return "journal_path_unverified"
+        if path.is_symlink() or not path.is_file():
+            return "journal_unavailable"
+        now = now or datetime.now(timezone.utc)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            # Login identifiers in older journals are not always the verified
+            # MSISDN. Conservatively check all Lidl entries, not just one alias.
+            rows = db.execute(
+                "SELECT status, created_at, updated_at FROM recharges "
+                "WHERE LOWER(provider) IN ('lidlconnect','lidl','lidl_connect')"
+            ).fetchall()
+        if any(status in {"PENDING", "UNKNOWN"} for status, *_ in rows):
+            return "unresolved_booking"
+        for status, created, updated in rows:
+            if status not in {"SUCCESS", "FAILED"}:
+                return "journal_unverified"
+            for timestamp in (created, updated):
+                moment = datetime.fromisoformat(timestamp)
+                if (now - moment.astimezone(timezone.utc)).total_seconds() < 60:
+                    return "booking_cooldown"
+    except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError):
+        return "journal_unverified"
+    return "ready_for_manual_review"
+
+
 async def inspect_page(page, target, selectors):
     require_origin(page)
     if await page.locator("input[type='password']").is_visible():
@@ -113,6 +145,7 @@ async def inspect_page(page, target, selectors):
         "active_tariff": tariff_text.upper() if valid_tariff else None,
         "refill_available": None, "refill_reason": "offer_selectors_unconfigured",
         "notice": None, "manual_refill_ready": False, "manual_refill_url": None,
+        "manual_refill_reason": "offer_or_threshold_not_verified",
     }
     if not valid_tariff:
         report["refill_reason"] = "active_tariff_unverified"
@@ -131,10 +164,11 @@ async def inspect_page(page, target, selectors):
         if evidence["refill_eligible"]:
             report["notice"] = "Kostenlose 1-GB-Nachbuchung ist jetzt verfügbar. Es wurde nichts gebucht."
             if volume["below_one_gb"]:
-                # Provide only a user-operated handoff. No browser click or
-                # background refill: LIDL Connect declined automatic booking.
-                report["manual_refill_ready"] = True
-                report["manual_refill_url"] = PORTAL
+                reason = manual_journal_reason()
+                report["manual_refill_reason"] = reason
+                if reason == "ready_for_manual_review":
+                    report["manual_refill_ready"] = True
+                    report["manual_refill_url"] = PORTAL
     except Blocked:
         report["refill_reason"] = "offer_not_visible_or_ambiguous"
     return report
@@ -150,6 +184,9 @@ async def read_account(config):
             page.set_default_timeout(15000)
             response = await page.goto(PORTAL, wait_until="domcontentloaded", timeout=30000)
             require_origin(page)
+            if await page.get_by_role("heading", name="Dieser Bereich wird derzeit gewartet",
+                                      exact=True).is_visible():
+                raise Blocked("portal_maintenance")
             if not response or response.status >= 400:
                 raise Blocked("portal_access_blocked")
             username = await unique(page, "input[type='tel']")
@@ -170,7 +207,7 @@ async def observe(reader=read_account):
             "booking_performed": False, "remaining_gb": None, "remaining_mb": None,
             "observed_at": None, "account_verified": False, "active_tariff": None,
             "refill_available": None, "manual_refill_ready": False,
-            "manual_refill_url": None, "below_one_gb": None}
+            "manual_refill_url": None, "manual_refill_reason": None, "below_one_gb": None}
     try:
         config, missing = configuration()
         if missing:

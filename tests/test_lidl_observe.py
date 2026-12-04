@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -6,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import lidl_observe as observe
+from core.database import Database
 
 
 @pytest.mark.parametrize("text,mb", [
@@ -95,7 +97,10 @@ def test_notice_requires_exact_free_enabled_offer_and_never_clicks(enabled, offe
     ("1.024 MB", False), ("1023 MB", True), ("1.000 MB", True),
     ("2 GB", False),
 ])
-def test_manual_handoff_only_below_one_gb_with_verified_free_button(remaining, expected):
+def test_manual_handoff_only_below_one_gb_with_verified_free_button(remaining, expected, tmp_path, monkeypatch):
+    path = tmp_path / "canonical.db"
+    Database(str(path))
+    monkeypatch.setenv("DB_PATH", str(path))
     page, nodes = page_fixture()
     nodes["remaining"].inner_text.return_value = f"Restvolumen: {remaining}"
     result = asyncio.run(observe.inspect_page(
@@ -106,6 +111,47 @@ def test_manual_handoff_only_below_one_gb_with_verified_free_button(remaining, e
     assert result["manual_refill_url"] == (observe.PORTAL if expected else None)
     for node in nodes.values():
         node.click.assert_not_awaited()
+
+
+@pytest.mark.parametrize("journal,reason", [
+    ("unset", "journal_path_unverified"), ("relative", "journal_path_unverified"),
+    ("missing", "journal_unavailable"), ("bad_schema", "journal_unverified"),
+    ("PENDING", "unresolved_booking"), ("UNKNOWN", "unresolved_booking"),
+])
+def test_manual_handoff_without_proven_clear_journal(journal, reason, tmp_path, monkeypatch):
+    monkeypatch.delenv("DB_PATH", raising=False)
+    path = tmp_path / "canonical.db"
+    if journal != "unset":
+        monkeypatch.setenv("DB_PATH", str(path) if journal != "relative" else path.name)
+    if journal == "bad_schema":
+        path.write_bytes(b"not a booking journal")
+    if journal in {"PENDING", "UNKNOWN"}:
+        db = Database(str(path))
+        record = db.begin_recharge("lidlconnect", "old-login-alias")
+        db.set_recharge_status(record, journal)
+    before = path.read_bytes() if path.exists() else None
+    page, nodes = page_fixture()
+    nodes["remaining"].inner_text.return_value = "Restvolumen: 200 MB"
+    result = asyncio.run(observe.inspect_page(
+        page, "015123456789", {key: key for key in observe.SELECTORS}))
+    assert result["account_verified"] and result["refill_available"]
+    assert result["manual_refill_reason"] == reason
+    assert not result["manual_refill_ready"] and result["manual_refill_url"] is None
+    assert (path.read_bytes() if path.exists() else None) == before
+
+
+@pytest.mark.parametrize("status", ["SUCCESS", "FAILED"])
+def test_manual_journal_checks_exact_60_second_boundary(status, tmp_path, monkeypatch):
+    path = tmp_path / "canonical.db"
+    db = Database(str(path))
+    monkeypatch.setenv("DB_PATH", str(path))
+    record = db.begin_recharge("lidlconnect", "old-login-alias")
+    db.set_recharge_status(record, status)
+    with db._connect() as conn:
+        stamp = conn.execute("SELECT updated_at FROM recharges").fetchone()[0]
+    moment = datetime.fromisoformat(stamp).astimezone(timezone.utc)
+    assert observe.manual_journal_reason(moment + timedelta(seconds=59)) == "booking_cooldown"
+    assert observe.manual_journal_reason(moment + timedelta(seconds=60)) == "ready_for_manual_review"
 
 
 @pytest.mark.parametrize("enabled,offer", [
@@ -139,6 +185,25 @@ def test_raw_provider_failure_is_not_logged(monkeypatch):
     assert secret not in json.dumps(result)
     assert result["reason"] == "account_read_failed"
     assert result["remaining_gb"] is None
+
+
+def test_maintenance_stops_before_reading_any_login_fields(monkeypatch):
+    import playwright.async_api
+
+    configured(monkeypatch)
+    maintenance = MagicMock(is_visible=AsyncMock(return_value=True))
+    page = MagicMock(url=observe.PORTAL, goto=AsyncMock())
+    page.get_by_role.return_value = maintenance
+    browser = MagicMock(new_page=AsyncMock(return_value=page), close=AsyncMock())
+    chromium = MagicMock(launch=AsyncMock(return_value=browser))
+    manager = AsyncMock()
+    manager.__aenter__.return_value = MagicMock(chromium=chromium)
+    monkeypatch.setattr(playwright.async_api, "async_playwright", lambda: manager)
+    result = asyncio.run(observe.observe())
+    assert result["reason"] == "portal_maintenance"
+    assert result["observed_at"] is None and not result["booking_performed"]
+    page.locator.assert_not_called()
+    browser.close.assert_awaited_once()
 
 
 def test_workflow_only_observes_with_read_permissions():

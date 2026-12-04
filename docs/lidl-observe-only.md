@@ -52,16 +52,30 @@ Der bereinigte Bericht wird auch bei einem späteren Installationsfehler gesiche
 `lidl_observe.py` unterscheidet `refill_available` (ein eindeutig kostenloses
 1-GB-Angebot mit aktiviertem Anbieterbutton ist sichtbar) von
 `manual_refill_ready` (zusätzlich ist das explizit angezeigte Restvolumen
-**strikt unter 1 GB** und das Zielkonto verifiziert). Eine Anzeige von exakt
+**strikt unter 1 GB**, das Zielkonto verifiziert und das vorhandene
+Buchungsjournal freigegeben). Eine Anzeige von exakt
 `1 GB` bzw. `1024 MB` genügt nicht. Bei einer als MB angezeigten Menge gilt
 `< 1024 MB`, bei GB-Angaben `< 1 GB`. Das vermeidet einen False-Positive
 bei der unterschiedlich dargestellten Dezimal-/Binäreinheit.
+
+Für die manuelle Weiterleitung muss `DB_PATH` auf dem privaten Rechner der
+absolute Pfad des bereits verwendeten Buchungsjournals sein. Die Beobachtung
+liest es nur; sie legt kein neues an. Unlesbare oder nicht konfigurierte DB,
+offene Lidl-Einträge (`PENDING`/`UNKNOWN`) oder ein Vorgang innerhalb von
+60 Sekunden unterdrücken den Buchungslink. Zur Sicherheit zählen alle
+Lidl-Einträge (auch bei abweichenden Login-Kennungen). Der Grund steht in
+`manual_refill_reason`; Restvolumen und Angebotsbeobachtung bleiben getrennt
+verfügbar. Für einen GitHub-Runner ohne dauerhaftes Journal wird kein Link
+ausgegeben. Niemals eine leere Ersatzdatei als Ausweichpfad bereitstellen.
 
 Nur wenn alle Kriterien erfüllt sind, enthält der bereinigte Bericht
 `manual_refill_url` mit der festen offiziellen URL
 `https://kundenkonto.lidl-connect.de/mein-lidl-connect.html`.
 Der Link öffnet lediglich das Kundenkonto; der Nutzer prüft das dortige
-Angebot **erneut selbst** und betätigt den offiziellen 0,00-€-Button manuell.
+Angebot und die letzte Buchung **erneut selbst** und betätigt den offiziellen
+0,00-€-Button höchstens einmal. Keine parallelen Buchungswege verwenden. Der
+Beobachter reserviert und verbucht manuelle Aktionen nicht; nach einem unklaren
+Ergebnis nicht erneut klicken, sondern den Abschluss zuerst beim Anbieter prüfen.
 Die Anzeige ist keine Buchungsbestätigung, kann veralten und enthält keine
 Zugangsdaten oder Kontokennung. Beim Öffnen des Links erfolgen durch den
 Watcher keine Anmeldung und keine Nachbuchung.
