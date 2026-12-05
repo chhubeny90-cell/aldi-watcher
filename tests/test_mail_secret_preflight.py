@@ -1,6 +1,10 @@
 """Regression tests for presence-only mailbox diagnostics."""
 
+import json
 from pathlib import Path
+import textwrap
+
+import pytest
 
 from scripts import mail_secret_preflight as preflight
 
@@ -50,6 +54,30 @@ def test_partial_mailbox_still_warns_and_preserves_fail_closed_monitor(capsys):
     workflow = Path(".github/workflows/mail-trigger.yml").read_text(encoding="utf-8")
     assert "python scripts/mail_secret_preflight.py\n          python usage_mail_notify.py" in workflow
     assert "continue-on-error: true" in workflow
-    assert "Surface refill-ready mail or mailbox failure" in workflow
+    assert "Report usage signals and mailbox failures" in workflow
     assert "AUTO_BOOK_ENABLED: 'false'" in workflow
     assert "ALDI_MAIL_TRIGGER_POLICY: notify_only" in workflow
+
+
+@pytest.mark.parametrize("report,exit_code,expected,unexpected", [
+    ({"actionable_alerts": 1}, 0, "ALDI consumption signal", "No new ALDI usage signal"),
+    ({"early_warnings": 1}, 0, "80-percent signal", "No new ALDI usage signal"),
+    ({"actionable_alerts": 1, "failed_mailboxes": [1]}, 2, "ALDI consumption signal", "refill ready"),
+    ({}, 0, "No new ALDI usage signal", "ALDI consumption signal"),
+])
+def test_mail_workflow_report_does_not_infer_refill(
+    report, exit_code, expected, unexpected, tmp_path, monkeypatch, capsys,
+):
+    workflow = Path(".github/workflows/mail-trigger.yml").read_text(encoding="utf-8")
+    script = textwrap.dedent(workflow.split("          python - <<'PY'\n", 1)[1]
+                            .rsplit("          PY", 1)[0])
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "aldi-usage-alert.json").write_text(json.dumps(report), encoding="utf-8")
+    if exit_code:
+        with pytest.raises(SystemExit) as exc:
+            exec(compile(script, "mail-trigger.yml", "exec"), {})
+        assert exc.value.code == exit_code
+    else:
+        exec(compile(script, "mail-trigger.yml", "exec"), {})
+    out = capsys.readouterr().out
+    assert expected in out and unexpected not in out

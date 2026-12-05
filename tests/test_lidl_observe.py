@@ -58,7 +58,7 @@ def configured(monkeypatch):
     monkeypatch.setattr(observe, "configuration", lambda: (("private", "private", "015123456789", {}), []))
 
 
-def page_fixture(enabled=True, offer="Unlimited Refill 1 GB kostenlos"):
+def page_fixture(enabled=True, offer="Unlimited Refill 1 GB 0,00 €"):
     def element(text):
         node = MagicMock()
         node.count = AsyncMock(return_value=1)
@@ -81,8 +81,8 @@ def page_fixture(enabled=True, offer="Unlimited Refill 1 GB kostenlos"):
 
 
 @pytest.mark.parametrize("enabled,offer,available,notice", [
-    (True, "Unlimited Refill 1 GB kostenlos", True, True),
-    (False, "Unlimited Refill 1 GB kostenlos", False, False),
+    (True, "Unlimited Refill 1 GB 0,00 €", True, True),
+    (False, "Unlimited Refill 1 GB 0,00 €", False, False),
     (True, "Unlimited Refill 1 GB 2,99 EUR", False, False),
     (True, "Unlimited Refill 1 GB", False, False),
 ])
@@ -107,6 +107,7 @@ def test_manual_handoff_only_below_one_gb_with_verified_free_button(remaining, e
     path = tmp_path / "canonical.db"
     Database(str(path))
     monkeypatch.setenv("DB_PATH", str(path))
+    monkeypatch.setenv("LIDL_MANUAL_JOURNAL_PATH", str(path))
     page, nodes = page_fixture()
     nodes["remaining"].inner_text.return_value = f"Restvolumen: {remaining}"
     result = asyncio.run(observe.inspect_page(
@@ -128,6 +129,7 @@ def test_manual_handoff_respects_configured_threshold(limit, remaining, expected
     path = tmp_path / "canonical.db"
     Database(str(path))
     monkeypatch.setenv("DB_PATH", str(path))
+    monkeypatch.setenv("LIDL_MANUAL_JOURNAL_PATH", str(path))
     monkeypatch.setenv("THRESHOLD_LIDL_MB", limit)
     page, nodes = page_fixture()
     nodes["remaining"].inner_text.return_value = f"Restvolumen: {remaining} MB"
@@ -147,6 +149,7 @@ def test_manual_handoff_respects_configured_threshold(limit, remaining, expected
 def test_manual_handoff_without_proven_clear_journal(journal, reason, tmp_path, monkeypatch):
     monkeypatch.delenv("DB_PATH", raising=False)
     path = tmp_path / "canonical.db"
+    monkeypatch.setenv("LIDL_MANUAL_JOURNAL_PATH", str(path))
     if journal != "unset":
         monkeypatch.setenv("DB_PATH", str(path) if journal != "relative" else path.name)
     if journal == "bad_schema":
@@ -171,6 +174,7 @@ def test_manual_journal_checks_exact_60_second_boundary(status, tmp_path, monkey
     path = tmp_path / "canonical.db"
     db = Database(str(path))
     monkeypatch.setenv("DB_PATH", str(path))
+    monkeypatch.setenv("LIDL_MANUAL_JOURNAL_PATH", str(path))
     record = db.begin_recharge("lidlconnect", "old-login-alias")
     db.set_recharge_status(record, status)
     with db._connect() as conn:
@@ -181,7 +185,7 @@ def test_manual_journal_checks_exact_60_second_boundary(status, tmp_path, monkey
 
 
 @pytest.mark.parametrize("enabled,offer", [
-    (False, "Unlimited Refill 1 GB kostenlos"),
+    (False, "Unlimited Refill 1 GB 0,00 €"),
     (True, "Unlimited Refill 1 GB 3,99 EUR"),
     (True, "Unlimited Refill 1 GB"),
 ])
@@ -303,3 +307,57 @@ def test_github_summary_only_links_manual_booking_when_ready(monkeypatch, tmp_pa
     assert (observe.PORTAL in summary) is ready
     report = json.loads((tmp_path / "lidl-observation.json").read_text())
     assert report["booking_performed"] is False
+
+@pytest.mark.parametrize("offer", [
+    "Unlimited Refill 1 GB kostenlos",
+    "Unlimited Refill 1 GB 0 €",
+    "Unlimited Refill 1 GB kostenlos 0,000 €",
+    "Unlimited Refill 1 GB 0,00 € / 0,000 €",
+    "Unlimited Refill 1 GB -0,00 €",
+])
+def test_explicit_numeric_zero_required_for_manual_handoff(offer, tmp_path, monkeypatch):
+    path = tmp_path / "canonical.db"
+    Database(str(path))
+    monkeypatch.setenv("DB_PATH", str(path))
+    monkeypatch.setenv("LIDL_MANUAL_JOURNAL_PATH", str(path))
+    monkeypatch.setenv("THRESHOLD_LIDL_MB", "500")
+    page, nodes = page_fixture(offer=offer)
+    nodes["remaining"].inner_text.return_value = "Restvolumen: 200 MB"
+    result = asyncio.run(observe.inspect_page(
+        page, "015123456789", {key: key for key in observe.SELECTORS}))
+    assert not result["refill_available"] and result["notice"] is None
+    assert result["manual_refill_url"] is None
+    assert result["refill_reason"] == "explicit_zero_price_unverified"
+    nodes["button"].click.assert_not_awaited()
+
+
+@pytest.mark.parametrize("status", ["PENDING", "UNKNOWN"])
+def test_empty_alternate_journal_cannot_hide_open_booking(status, tmp_path, monkeypatch):
+    canonical = tmp_path / "canonical.db"
+    alternate = tmp_path / "empty.db"
+    journal = Database(str(canonical))
+    operation = journal.begin_recharge("lidlconnect", "test-user")
+    journal.set_recharge_status(operation, status)
+    Database(str(alternate))
+    snapshots = {path: path.read_bytes() for path in (canonical, alternate)}
+    monkeypatch.setenv("DB_PATH", str(alternate))
+    monkeypatch.setenv("LIDL_MANUAL_JOURNAL_PATH", str(canonical))
+    monkeypatch.setenv("THRESHOLD_LIDL_MB", "500")
+    page, nodes = page_fixture(offer="Unlimited Refill 1 GB 0,00 €")
+    nodes["remaining"].inner_text.return_value = "Restvolumen: 200 MB"
+    report = asyncio.run(observe.inspect_page(
+        page, "015123456789", {key: key for key in observe.SELECTORS}))
+    assert report["refill_available"] and report["manual_refill_url"] is None
+    assert report["manual_refill_reason"] == "journal_path_mismatch"
+    monkeypatch.setenv("DB_PATH", str(canonical))
+    assert observe.manual_journal_reason() == "unresolved_booking"
+    assert all(path.read_bytes() == before for path, before in snapshots.items())
+    nodes["button"].click.assert_not_awaited()
+
+
+def test_no_manual_link_with_unpinned_journal(tmp_path, monkeypatch):
+    path = tmp_path / "canonical.db"
+    Database(str(path))
+    monkeypatch.setenv("DB_PATH", str(path))
+    monkeypatch.delenv("LIDL_MANUAL_JOURNAL_PATH", raising=False)
+    assert observe.manual_journal_reason() == "journal_path_unverified"

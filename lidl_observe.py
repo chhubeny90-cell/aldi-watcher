@@ -110,11 +110,16 @@ async def unique(root, selector):
 def manual_journal_reason(now=None):
     """Check the existing local booking journal, never create or change one."""
     path = Path(os.getenv("DB_PATH", ""))
+    expected = Path(os.getenv("LIDL_MANUAL_JOURNAL_PATH", ""))
     try:
-        if not path.is_absolute():
+        if not path.is_absolute() or not expected.is_absolute():
             return "journal_path_unverified"
-        if path.is_symlink() or not path.is_file():
+        if path != expected:
+            return "journal_path_mismatch"
+        if not path.is_file() or path.is_symlink():
             return "journal_unavailable"
+        if path.resolve(strict=True) != expected:
+            return "journal_path_unverified"
         now = now or datetime.now(timezone.utc)
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
             # Login identifiers in older journals are not always the verified
@@ -186,7 +191,19 @@ async def inspect_page(page, target, selectors):
         enabled = (await button.is_enabled() and
                    await button.get_attribute("aria-disabled") != "true" and
                    await button.get_attribute("disabled") is None)
-        evidence = assess_refill(tariff_text, await offer.inner_text(), await button.inner_text(), enabled)
+        offer_text = " ".join((await offer.inner_text()).split())
+        evidence = assess_refill(tariff_text, offer_text, await button.inner_text(), enabled)
+        prices = re.findall(
+            r"(?<![\w.,+\-−])((?:[+\-−]\s*)?\d+(?:[.,]\d+)*)\s*(?:€|EUR\b)",
+            offer_text, re.I,
+        )
+        if evidence["refill_eligible"] and (
+            not prices or any(price not in {"0,00", "0.00"} for price in prices)
+        ):
+            report["refill_available"] = False
+            report["refill_reason"] = "explicit_zero_price_unverified"
+            report["manual_refill_reason"] = "explicit_zero_price_unverified"
+            return report
         report["refill_available"] = evidence["refill_eligible"]
         report["refill_reason"] = evidence["refill_reason"]
         if evidence["refill_eligible"]:
