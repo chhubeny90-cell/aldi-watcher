@@ -61,7 +61,7 @@ jobs:
           path: aldi-usage-alert.json
           retention-days: 7
           if-no-files-found: error
-      - name: Surface refill-ready mail or mailbox failure
+      - name: Report usage signals and mailbox failures
         if: always()
         run: |
           python - <<'PY'
@@ -82,7 +82,7 @@ jobs:
           if failures:
               print('::error title=ALDI mail monitor::One or more mailboxes could not be checked.')
               if actionable:
-                  print(f'::warning title=ALDI refill ready::{actionable} consumed-volume signal(s) detected; no provider action dispatched.')
+                  print(f'::warning title=ALDI consumption signal::{actionable} consumed-volume signal(s) detected; no provider action dispatched.')
               raise SystemExit(2)
           if report.get('connection_only'):
               print('Key configuration and read-only IMAP connection verified; no messages processed or reminders sent.')
@@ -90,7 +90,7 @@ jobs:
           if actionable:
               print(f'::notice title=ALDI consumption signal::{actionable} new consumption notification(s); no provider action dispatched.')
           if early:
-              print(f'ALDI early warning only: {early} 80-percent signal(s); no activation link yet.')
-          else:
-              print('No new ALDI refill-ready signal.')
+              print(f'ALDI early warning only: {early} 80-percent signal(s); no refill eligibility inferred.')
+          if not actionable and not early:
+              print('No new ALDI usage signal.')
           PY
