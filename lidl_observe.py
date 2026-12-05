@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
 import os
 from pathlib import Path
@@ -11,6 +11,8 @@ import re
 import sqlite3
 from contextlib import closing
 from urllib.parse import urlsplit
+
+from dotenv import dotenv_values
 
 from core.credentials import get_credential
 from core.lidl_refill import assess_refill
@@ -135,6 +137,25 @@ def manual_journal_reason(now=None):
     return "ready_for_manual_review"
 
 
+def manual_volume_reason(volume):
+    if not volume["below_one_gb"]:
+        return "offer_or_threshold_not_verified"
+    key = "THRESHOLD_LIDL_MB"
+    try:
+        raw = os.environ.get(key)
+        if raw is None:
+            settings = dotenv_values(os.getenv("CREDENTIAL_ENV_FILE") or ".env")
+            raw = settings.get(key, "500")
+        limit = Decimal(raw)
+        if not limit.is_finite() or limit < 0:
+            return "invalid_configured_threshold"
+    except (InvalidOperation, TypeError, OSError, UnicodeError):
+        return "invalid_configured_threshold"
+    if Decimal(str(volume["remaining_mb"])) >= limit:
+        return "configured_threshold_not_met"
+    return None
+
+
 async def inspect_page(page, target, selectors):
     require_origin(page)
     if await page.locator("input[type='password']").is_visible():
@@ -170,12 +191,11 @@ async def inspect_page(page, target, selectors):
         report["refill_reason"] = evidence["refill_reason"]
         if evidence["refill_eligible"]:
             report["notice"] = "Kostenlose 1-GB-Nachbuchung ist jetzt verfügbar. Es wurde nichts gebucht."
-            if volume["below_one_gb"]:
-                reason = manual_journal_reason()
-                report["manual_refill_reason"] = reason
-                if reason == "ready_for_manual_review":
-                    report["manual_refill_ready"] = True
-                    report["manual_refill_url"] = PORTAL
+            reason = manual_volume_reason(volume) or manual_journal_reason()
+            report["manual_refill_reason"] = reason
+            if reason == "ready_for_manual_review":
+                report["manual_refill_ready"] = True
+                report["manual_refill_url"] = PORTAL
     except Blocked:
         report["refill_reason"] = "offer_not_visible_or_ambiguous"
     return report

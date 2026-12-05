@@ -103,6 +103,7 @@ def test_notice_requires_exact_free_enabled_offer_and_never_clicks(enabled, offe
     ("2 GB", False),
 ])
 def test_manual_handoff_only_below_one_gb_with_verified_free_button(remaining, expected, tmp_path, monkeypatch):
+    monkeypatch.setenv("THRESHOLD_LIDL_MB", "1024")
     path = tmp_path / "canonical.db"
     Database(str(path))
     monkeypatch.setenv("DB_PATH", str(path))
@@ -114,6 +115,26 @@ def test_manual_handoff_only_below_one_gb_with_verified_free_button(remaining, e
     assert result["below_one_gb"] is expected
     assert result["manual_refill_ready"] is expected
     assert result["manual_refill_url"] == (observe.PORTAL if expected else None)
+    for node in nodes.values():
+        node.click.assert_not_awaited()
+
+
+@pytest.mark.parametrize("limit,remaining,expected", [
+    ("500", 499, True), ("500", 500, False), ("500", 501, False),
+    ("0", 0, False), ("NaN", 1, False), ("Infinity", 1, False),
+    ("", 1, False), ("-2", 1, False),
+])
+def test_manual_handoff_respects_configured_threshold(limit, remaining, expected, tmp_path, monkeypatch):
+    path = tmp_path / "canonical.db"
+    Database(str(path))
+    monkeypatch.setenv("DB_PATH", str(path))
+    monkeypatch.setenv("THRESHOLD_LIDL_MB", limit)
+    page, nodes = page_fixture()
+    nodes["remaining"].inner_text.return_value = f"Restvolumen: {remaining} MB"
+    report = asyncio.run(observe.inspect_page(
+        page, "015123456789", {key: key for key in observe.SELECTORS}))
+    assert report["manual_refill_ready"] is expected
+    assert report["manual_refill_url"] == (observe.PORTAL if expected else None)
     for node in nodes.values():
         node.click.assert_not_awaited()
 
