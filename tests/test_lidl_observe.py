@@ -249,3 +249,29 @@ def test_live_cli_is_not_green_when_tariff_cannot_be_verified(monkeypatch, tmp_p
     assert report["manual_refill_url"] is None
     for node in nodes.values():
         node.click.assert_not_awaited()
+
+
+@pytest.mark.parametrize("field", ["account", "remaining", "tariff"])
+@pytest.mark.parametrize("count,visible", [(0, False), (2, True), (1, False)])
+def test_missing_hidden_or_ambiguous_live_field_is_reported_without_raw_data(
+        monkeypatch, field, count, visible):
+    page, nodes = page_fixture()
+    nodes[field].count.return_value = count
+    nodes[field].is_visible.return_value = visible
+    selectors = {key: key for key in observe.SELECTORS}
+    monkeypatch.setattr(observe, "configuration",
+                        lambda: (("private", "private", "015123456789", selectors), []))
+
+    async def from_fixture(_config):
+        return await observe.inspect_page(page, "015123456789", selectors)
+
+    result = asyncio.run(observe.observe(from_fixture))
+    assert result["status"] == "BLOCKED"
+    assert result["reason"] == f"{field}_element_missing_hidden_or_ambiguous"
+    assert result["observed_at"] is None
+    assert result["booking_performed"] is False
+    assert result["manual_refill_url"] is None
+    assert "015123456789" not in json.dumps(result)
+    nodes[field].inner_text.assert_not_awaited()
+    for node in nodes.values():
+        node.click.assert_not_awaited()
