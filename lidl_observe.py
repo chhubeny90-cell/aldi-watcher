@@ -119,7 +119,8 @@ async def inspect_page(page, target, selectors):
         "notice": None, "manual_refill_ready": False, "manual_refill_url": None,
     }
     if not valid_tariff:
-        report["refill_reason"] = "active_tariff_unverified"
+        report.update(status="BLOCKED", reason="active_tariff_unverified",
+                      refill_reason="active_tariff_unverified")
         return report
     if not selectors["offer"] or not selectors["button"]:
         return report
