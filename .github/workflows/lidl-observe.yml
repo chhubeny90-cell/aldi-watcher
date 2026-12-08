@@ -2,13 +2,7 @@ name: Lidl Connect Observe Only
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main, 'feature/lidl-observe-only']
-    paths:
-      - '.github/workflows/lidl-observe.yml'
-      - 'lidl_observe.py'
-  schedule:
-    - cron: '17 * * * *'
+  # Live account access is deliberately manual; offline tests run separately.
 
 permissions:
   contents: read
