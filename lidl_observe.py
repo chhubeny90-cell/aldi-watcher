@@ -28,6 +28,14 @@ class Blocked(Exception):
     """Only fixed, non-personal reason codes may leave this module."""
 
 
+SAFETY_FLAGS = {"DRY_RUN": "true", "AUTO_BOOK_ENABLED": "false", "LIDL_USE_API": "false"}
+
+
+def require_read_only():
+    if any(os.getenv(key) != value for key, value in SAFETY_FLAGS.items()):
+        raise Blocked("unsafe_runtime_configuration")
+
+
 def normalize_phone(value):
     if not isinstance(value, str) or re.search(r"[^\d+\s()/.-]", value):
         raise Blocked("target_invalid")
@@ -66,7 +74,8 @@ def parse_remaining(text):
     # Compare in the displayed unit: exactly 1 GB must NOT pass the strict
     # below-1-GB gate, regardless of decimal display conversion.
     below_one_gb = amount < (Decimal("1") if match["unit"].upper() == "GB" else Decimal("1024"))
-    return {"remaining_mb": float(mb), "remaining_gb": float(mb / 1000),
+    return {"remaining_amount": str(amount), "remaining_unit": match["unit"].upper(),
+            "remaining_mb": float(mb), "remaining_gb": float(mb / 1000),
             "below_one_gb": bool(below_one_gb)}
 
 
@@ -107,7 +116,8 @@ async def inspect_page(page, target, selectors):
     account = await unique(page, selectors["account"])
     verify_account(await account.inner_text(), target)
     remaining = await unique(page, selectors["remaining"])
-    volume = parse_remaining(await remaining.inner_text())
+    remaining_text = await remaining.inner_text()
+    volume = parse_remaining(remaining_text)
     tariff = await unique(page, selectors["tariff"])
     tariff_text = " ".join((await tariff.inner_text()).split())
     valid_tariff = bool(re.fullmatch(r"(?:LIDL Connect )?Unlimited on Demand [SML]", tariff_text, re.I))
@@ -118,6 +128,9 @@ async def inspect_page(page, target, selectors):
         "refill_available": None, "refill_reason": "offer_selectors_unconfigured",
         "notice": None, "manual_refill_ready": False, "manual_refill_url": None,
     }
+    # Reject a changed account before publishing any account-derived values.
+    require_origin(page)
+    verify_account(await (await unique(page, selectors["account"])).inner_text(), target)
     if not valid_tariff:
         report.update(status="BLOCKED", reason="active_tariff_unverified",
                       refill_reason="active_tariff_unverified")
@@ -130,22 +143,34 @@ async def inspect_page(page, target, selectors):
         enabled = (await button.is_enabled() and
                    await button.get_attribute("aria-disabled") != "true" and
                    await button.get_attribute("disabled") is None)
-        evidence = assess_refill(tariff_text, await offer.inner_text(), await button.inner_text(), enabled)
+        offer_text = await offer.inner_text()
+        evidence = assess_refill(tariff_text, offer_text, await button.inner_text(), enabled)
+        # The observe-only contract demands an explicit zero monetary price,
+        # not merely a marketing claim such as "kostenlos".
+        if evidence["refill_eligible"] and not re.search(
+                r"(?<![\\d.,])0[,.]00\\s*(?:€|EUR\\b)", offer_text, re.I):
+            evidence = {"refill_eligible": False, "refill_reason": "explicit_zero_price_missing"}
         report["refill_available"] = evidence["refill_eligible"]
         report["refill_reason"] = evidence["refill_reason"]
         if evidence["refill_eligible"]:
             report["notice"] = "Kostenlose 1-GB-Nachbuchung ist jetzt verfügbar. Es wurde nichts gebucht."
             if volume["below_one_gb"]:
-                # Provide only a user-operated handoff. No browser click or
-                # background refill: LIDL Connect declined automatic booking.
-                report["manual_refill_ready"] = True
-                report["manual_refill_url"] = PORTAL
+                # A canonical, persistent, SIM-bound Lidl journal has not
+                # been established for this runner. Fail closed: no handoff.
+                report["handoff_block_reason"] = "lidl_journal_unverified"
     except Blocked:
         report["refill_reason"] = "offer_not_visible_or_ambiguous"
+    require_origin(page)
+    verify_account(await (await unique(page, selectors["account"])).inner_text(), target)
+    if parse_remaining(await (await unique(page, selectors["remaining"])).inner_text()) != volume:
+        raise Blocked("remaining_volume_changed")
+    if " ".join((await (await unique(page, selectors["tariff"])).inner_text()).split()) != tariff_text:
+        raise Blocked("active_tariff_changed")
     return report
 
 
 async def read_account(config):
+    require_read_only()
     from playwright.async_api import async_playwright
     user, password, target, selectors = config
     async with async_playwright() as playwright:
@@ -177,6 +202,7 @@ async def observe(reader=read_account):
             "refill_available": None, "manual_refill_ready": False,
             "manual_refill_url": None, "below_one_gb": None}
     try:
+        require_read_only()
         config, missing = configuration()
         if missing:
             return {**base, "status": "BLOCKED", "reason": "configuration_missing", "missing": missing}

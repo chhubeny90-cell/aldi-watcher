@@ -8,6 +8,26 @@ import pytest
 import lidl_observe as observe
 
 
+@pytest.fixture(autouse=True)
+def safe_runtime(monkeypatch):
+    for key, value in observe.SAFETY_FLAGS.items():
+        monkeypatch.setenv(key, value)
+
+
+@pytest.mark.parametrize("key", list(observe.SAFETY_FLAGS))
+@pytest.mark.parametrize("value", [None, "invalid"])
+def test_unsafe_runtime_stops_before_reader(monkeypatch, key, value):
+    if value is None:
+        monkeypatch.delenv(key)
+    else:
+        monkeypatch.setenv(key, value)
+    reader = AsyncMock()
+    result = asyncio.run(observe.observe(reader))
+    assert result["reason"] == "unsafe_runtime_configuration"
+    reader.assert_not_awaited()
+
+
+
 @pytest.mark.parametrize("text,mb", [
     ("Restvolumen: 2.024 MB", 2024), ("Noch 2,024 GB verfügbar", 2024),
     ("0 MB verbleibend", 0), ("Verfügbar: 512,5 MB", 512.5),
@@ -74,7 +94,7 @@ def configured(monkeypatch):
     monkeypatch.setattr(observe, "configuration", lambda: (("private", "private", "015123456789", {}), []))
 
 
-def page_fixture(enabled=True, offer="Unlimited Refill 1 GB kostenlos"):
+def page_fixture(enabled=True, offer="Unlimited Refill 1 GB kostenlos 0,00 EUR"):
     def element(text):
         node = MagicMock()
         node.count = AsyncMock(return_value=1)
@@ -97,10 +117,11 @@ def page_fixture(enabled=True, offer="Unlimited Refill 1 GB kostenlos"):
 
 
 @pytest.mark.parametrize("enabled,offer,available,notice", [
-    (True, "Unlimited Refill 1 GB kostenlos", True, True),
-    (False, "Unlimited Refill 1 GB kostenlos", False, False),
+    (True, "Unlimited Refill 1 GB kostenlos 0,00 EUR", True, True),
+    (False, "Unlimited Refill 1 GB kostenlos 0,00 EUR", False, False),
     (True, "Unlimited Refill 1 GB 2,99 EUR", False, False),
     (True, "Unlimited Refill 1 GB", False, False),
+    (True, "Unlimited Refill 1 GB kostenlos", False, False),
 ])
 def test_notice_requires_exact_free_enabled_offer_and_never_clicks(enabled, offer, available, notice):
     page, nodes = page_fixture(enabled, offer)
@@ -125,14 +146,16 @@ def test_manual_handoff_only_below_one_gb_with_verified_free_button(remaining, e
         page, "015123456789", {key: key for key in observe.SELECTORS}))
     assert result["refill_available"] is True
     assert result["below_one_gb"] is expected
-    assert result["manual_refill_ready"] is expected
-    assert result["manual_refill_url"] == (observe.PORTAL if expected else None)
+    assert result["manual_refill_ready"] is False
+    assert result["manual_refill_url"] is None
+    if expected:
+        assert result["handoff_block_reason"] == "lidl_journal_unverified"
     for node in nodes.values():
         node.click.assert_not_awaited()
 
 
 @pytest.mark.parametrize("enabled,offer", [
-    (False, "Unlimited Refill 1 GB kostenlos"),
+    (False, "Unlimited Refill 1 GB kostenlos 0,00 EUR"),
     (True, "Unlimited Refill 1 GB 3,99 EUR"),
     (True, "Unlimited Refill 1 GB"),
 ])
@@ -168,7 +191,8 @@ def test_workflow_only_observes_with_read_permissions():
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/lidl-observe.yml").read_text()
     assert "contents: read" in workflow
     assert "AUTO_BOOK_ENABLED: 'false'" in workflow
-    assert "cron: '17 * * * *'" in workflow
+    assert "workflow_dispatch:" in workflow
+    assert "\n  schedule:" not in workflow and "\n  push:" not in workflow
     assert "python lidl_observe.py" in workflow
     assert "main.py" not in workflow and "free-1gb" not in workflow
     assert "pull_request_target" not in workflow
@@ -249,3 +273,17 @@ def test_live_cli_is_not_green_when_tariff_cannot_be_verified(monkeypatch, tmp_p
     assert report["manual_refill_url"] is None
     for node in nodes.values():
         node.click.assert_not_awaited()
+
+
+def test_changed_account_never_returns_volume():
+    page, nodes = page_fixture()
+    nodes["account"].inner_text.side_effect = ["015123456789", "015198765432"]
+    with pytest.raises(observe.Blocked, match="account_mismatch_or_ambiguous"):
+        asyncio.run(observe.inspect_page(page, "015123456789", {key: key for key in observe.SELECTORS}))
+
+
+def test_changed_remaining_blocks_handoff():
+    page, nodes = page_fixture()
+    nodes["remaining"].inner_text.side_effect = ["Restvolumen: 200 MB", "Restvolumen: 300 MB"]
+    with pytest.raises(observe.Blocked, match="remaining_volume_changed"):
+        asyncio.run(observe.inspect_page(page, "015123456789", {key: key for key in observe.SELECTORS}))
