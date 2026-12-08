@@ -34,6 +34,29 @@ def test_exact_account_verification_does_not_accept_login_or_suffix_only():
             observe.verify_account(text, target)
 
 
+@pytest.mark.parametrize("copied", ["0151 23456789", "0151\u00a023456789", "+49 151 23456789"])
+def test_copied_numbers_are_normalized_for_login_and_target(monkeypatch, copied):
+    monkeypatch.setattr(observe, "get_credential",
+                        lambda name: copied if name == "LIDL_USER" else " mock-password ")
+    monkeypatch.setenv("LIDL_EXPECTED_MSISDN", copied)
+    for name in observe.SELECTORS.values():
+        monkeypatch.setenv(name, ".mock")
+    config, missing = observe.configuration()
+    assert not missing
+    assert config[:3] == ("015123456789", " mock-password ", "015123456789")
+
+
+def test_invalid_login_number_stops_before_browser(monkeypatch):
+    monkeypatch.setattr(observe, "get_credential", lambda name: "not-a-number" if name == "LIDL_USER" else "mock")
+    monkeypatch.setenv("LIDL_EXPECTED_MSISDN", "015123456789")
+    for name in observe.SELECTORS.values():
+        monkeypatch.setenv(name, ".mock")
+    reader = AsyncMock()
+    result = asyncio.run(observe.observe(reader))
+    assert result["reason"] == "login_number_invalid"
+    reader.assert_not_awaited()
+
+
 def test_missing_configuration_never_opens_browser(monkeypatch):
     monkeypatch.setattr(observe, "get_credential", lambda name: None)
     for name in ["LIDL_EXPECTED_MSISDN", *observe.SELECTORS.values()]:

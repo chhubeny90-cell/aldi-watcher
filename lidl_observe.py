@@ -80,7 +80,11 @@ def configuration():
     missing += [SELECTORS[key] for key in ("account", "remaining", "tariff") if not selectors[key]]
     if missing:
         return None, missing
-    return (user, password, normalize_phone(target), selectors), []
+    try:
+        login_number = normalize_phone(user)
+    except Blocked:
+        raise Blocked("login_number_invalid") from None
+    return (login_number, password, normalize_phone(target), selectors), []
 
 
 def require_origin(page):
