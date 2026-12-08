@@ -222,3 +222,30 @@ def test_github_summary_only_links_manual_booking_when_ready(monkeypatch, tmp_pa
     assert (observe.PORTAL in summary) is ready
     report = json.loads((tmp_path / "lidl-observation.json").read_text())
     assert report["booking_performed"] is False
+
+
+def test_live_cli_is_not_green_when_tariff_cannot_be_verified(monkeypatch, tmp_path):
+    page, nodes = page_fixture()
+    nodes["tariff"].inner_text.return_value = "Tarif nicht verfügbar"
+    selectors = {key: key for key in observe.SELECTORS}
+    monkeypatch.setattr(observe, "configuration",
+                        lambda: (("private", "private", "015123456789", selectors), []))
+
+    async def from_fixture(_config):
+        return await observe.inspect_page(page, "015123456789", selectors)
+
+    async def observe_fixture():
+        return await original_observe(reader=from_fixture)
+
+    original_observe = observe.observe
+    monkeypatch.setattr(observe, "observe", observe_fixture)
+    monkeypatch.chdir(tmp_path)
+    assert observe.main([]) == 2
+    report = json.loads(Path("lidl-observation.json").read_text(encoding="utf-8"))
+    assert report["status"] == "BLOCKED"
+    assert report["reason"] == "active_tariff_unverified"
+    assert report["account_verified"] is True
+    assert report["active_tariff"] is None
+    assert report["manual_refill_url"] is None
+    for node in nodes.values():
+        node.click.assert_not_awaited()
