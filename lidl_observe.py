@@ -93,10 +93,11 @@ def require_origin(page):
         raise Blocked("unexpected_origin")
 
 
-async def unique(root, selector):
+async def unique(root, selector, *, field=None):
     element = root.locator(selector)
     if await element.count() != 1 or not await element.is_visible():
-        raise Blocked("element_missing_hidden_or_ambiguous")
+        reason = "element_missing_hidden_or_ambiguous"
+        raise Blocked(f"{field}_{reason}" if field else reason)
     return element
 
 
@@ -104,11 +105,11 @@ async def inspect_page(page, target, selectors):
     require_origin(page)
     if await page.locator("input[type='password']").is_visible():
         raise Blocked("session_unverified")
-    account = await unique(page, selectors["account"])
+    account = await unique(page, selectors["account"], field="account")
     verify_account(await account.inner_text(), target)
-    remaining = await unique(page, selectors["remaining"])
+    remaining = await unique(page, selectors["remaining"], field="remaining")
     volume = parse_remaining(await remaining.inner_text())
-    tariff = await unique(page, selectors["tariff"])
+    tariff = await unique(page, selectors["tariff"], field="tariff")
     tariff_text = " ".join((await tariff.inner_text()).split())
     valid_tariff = bool(re.fullmatch(r"(?:LIDL Connect )?Unlimited on Demand [SML]", tariff_text, re.I))
     report = {
@@ -146,7 +147,7 @@ async def inspect_page(page, target, selectors):
 
 
 async def read_account(config):
-    from playwright.async_api import async_playwright
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
     user, password, target, selectors = config
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(headless=True)
@@ -164,7 +165,13 @@ async def read_account(config):
             await password_field.fill(password)
             # The only click in this module submits the login. No booking controls are clicked.
             await submit.click()
-            await page.locator(selectors["account"]).wait_for(state="visible", timeout=30000)
+            try:
+                await page.locator(selectors["account"]).wait_for(state="visible", timeout=30000)
+            except PlaywrightTimeoutError:
+                require_origin(page)
+                if await page.locator("input[type='password']").is_visible():
+                    raise Blocked("session_unverified") from None
+                raise Blocked("account_field_not_visible_after_submit") from None
             return await inspect_page(page, target, selectors)
         finally:
             await browser.close()
