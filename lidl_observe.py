@@ -80,7 +80,11 @@ def configuration():
     missing += [SELECTORS[key] for key in ("account", "remaining", "tariff") if not selectors[key]]
     if missing:
         return None, missing
-    return (user, password, normalize_phone(target), selectors), []
+    try:
+        login_number = normalize_phone(user)
+    except Blocked:
+        raise Blocked("login_number_invalid") from None
+    return (login_number, password, normalize_phone(target), selectors), []
 
 
 def require_origin(page):
@@ -115,7 +119,8 @@ async def inspect_page(page, target, selectors):
         "notice": None, "manual_refill_ready": False, "manual_refill_url": None,
     }
     if not valid_tariff:
-        report["refill_reason"] = "active_tariff_unverified"
+        report.update(status="BLOCKED", reason="active_tariff_unverified",
+                      refill_reason="active_tariff_unverified")
         return report
     if not selectors["offer"] or not selectors["button"]:
         return report
