@@ -25,6 +25,37 @@ def test_used_total_ambiguous_and_invalid_tiles_are_not_remaining(text):
         observe.parse_remaining(text)
 
 
+@pytest.mark.parametrize("text,label,expected", [
+    ("999 MB", "Verfügbares Gesamtvolumen", True),
+    ("0,999 GB", "Verfügbares Gesamtvolumen", True),
+    ("1.000 MB", "Verfügbares Gesamtvolumen", False),
+    ("1,00 GB", "Verfügbares Gesamtvolumen", False),
+])
+def test_bare_amount_in_available_total_tile(text, label, expected):
+    assert observe.parse_remaining(text, label)["below_one_gb"] is expected
+
+
+@pytest.mark.parametrize("label", [None, "Unlimited Refill", "Basisvolumen", "Verbrauchtes Volumen"])
+def test_bare_amount_in_other_tiles_blocks(label):
+    with pytest.raises(observe.Blocked):
+        observe.parse_remaining("0 MB", label)
+
+
+def test_portal_reads_bare_amount_only_in_available_total_tile():
+    page, nodes = page_fixture()
+    nodes["remaining"].inner_text.return_value = "0,78 GB"
+    nodes["remaining"].evaluate = AsyncMock(return_value="Verfügbares Gesamtvolumen")
+    selectors = {key: key for key in observe.SELECTORS}
+    report = asyncio.run(observe.inspect_page(page, "015123456789", selectors))
+    assert report["remaining_mb"] == 780
+    assert report["manual_refill_ready"] is True
+    nodes["remaining"].evaluate.return_value = "Unlimited Refill"
+    with pytest.raises(observe.Blocked):
+        asyncio.run(observe.inspect_page(page, "015123456789", selectors))
+    for node in nodes.values():
+        node.click.assert_not_awaited()
+
+
 def test_exact_account_verification_does_not_accept_login_or_suffix_only():
     target = "015123456789"
     observe.verify_account("Rufnummer: +49 151 23456789", target)
@@ -115,7 +146,8 @@ def test_notice_requires_exact_free_enabled_offer_and_never_clicks(enabled, offe
 
 @pytest.mark.parametrize("remaining,expected", [
     ("1 GB", False), ("1,00 GB", False), ("0,99 GB", True),
-    ("1.024 MB", False), ("1023 MB", True), ("1.000 MB", True),
+    ("1.024 MB", False), ("1023 MB", False), ("1.000 MB", False),
+    ("999 MB", True), ("999,9 MB", True),
     ("2 GB", False),
 ])
 def test_manual_handoff_only_below_one_gb_with_verified_free_button(remaining, expected):
