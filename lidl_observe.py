@@ -105,20 +105,26 @@ def require_origin(page):
         raise Blocked("unexpected_origin")
 
 
-async def unique(root, selector):
+async def unique(root, selector, field=None):
     element = root.locator(selector)
-    if await element.count() != 1 or not await element.is_visible():
-        raise Blocked("element_missing_hidden_or_ambiguous")
-    return element
+    count = await element.count()
+    if count == 1 and await element.is_visible():
+        return element
+    problem = "missing" if count == 0 else "hidden" if count == 1 else "ambiguous"
+    exc = Blocked("element_missing_hidden_or_ambiguous")
+    # Only caller-defined field names and fixed problem codes, never HTML or selectors.
+    exc.field = field
+    exc.field_problem = problem
+    raise exc
 
 
 async def inspect_page(page, target, selectors):
     require_origin(page)
     if await page.locator("input[type='password']").is_visible():
         raise Blocked("session_unverified")
-    account = await unique(page, selectors["account"])
+    account = await unique(page, selectors["account"], "account")
     verify_account(await account.inner_text(), target)
-    remaining = await unique(page, selectors["remaining"])
+    remaining = await unique(page, selectors["remaining"], "remaining")
     remaining_text = await remaining.inner_text()
     try:
         volume = parse_remaining(remaining_text)
@@ -128,7 +134,7 @@ async def inspect_page(page, target, selectors):
             "(el) => el.closest('article[aria-label]')?.getAttribute('aria-label') ?? null"
         )
         volume = parse_remaining(remaining_text, label)
-    tariff = await unique(page, selectors["tariff"])
+    tariff = await unique(page, selectors["tariff"], "tariff")
     tariff_text = " ".join((await tariff.inner_text()).split())
     valid_tariff = bool(re.fullmatch(r"(?:LIDL Connect )?Unlimited on Demand [SML]", tariff_text, re.I))
     report = {
@@ -145,8 +151,8 @@ async def inspect_page(page, target, selectors):
     if not selectors["offer"] or not selectors["button"]:
         return report
     try:
-        offer = await unique(page, selectors["offer"])
-        button = await unique(offer, selectors["button"])
+        offer = await unique(page, selectors["offer"], "offer")
+        button = await unique(offer, selectors["button"], "button")
         enabled = (await button.is_enabled() and
                    await button.get_attribute("aria-disabled") != "true" and
                    await button.get_attribute("disabled") is None)
@@ -160,8 +166,10 @@ async def inspect_page(page, target, selectors):
                 # background refill: LIDL Connect declined automatic booking.
                 report["manual_refill_ready"] = True
                 report["manual_refill_url"] = PORTAL
-    except Blocked:
+    except Blocked as exc:
         report["refill_reason"] = "offer_not_visible_or_ambiguous"
+        report["field"] = getattr(exc, "field", None)
+        report["field_problem"] = getattr(exc, "field_problem", None)
     return report
 
 
@@ -202,7 +210,10 @@ async def observe(reader=read_account):
             return {**base, "status": "BLOCKED", "reason": "configuration_missing", "missing": missing}
         return {**base, **await reader(config)}
     except Blocked as exc:
-        return {**base, "status": "BLOCKED", "reason": str(exc)}
+        report = {**base, "status": "BLOCKED", "reason": str(exc)}
+        if getattr(exc, "field", None):
+            report.update(field=exc.field, field_problem=exc.field_problem)
+        return report
     except Exception:
         # Do not expose credentials, DOM, request URLs, exception messages, screenshots or cookies.
         return {**base, "status": "BLOCKED", "reason": "account_read_failed"}
