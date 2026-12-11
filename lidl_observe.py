@@ -51,7 +51,11 @@ def verify_account(text, expected):
         raise Blocked("account_mismatch_or_ambiguous")
 
 
-def parse_remaining(text):
+TOTAL_AVAILABLE_LABEL = "Verfügbares Gesamtvolumen"
+REFILL_THRESHOLD_MB = Decimal("1000")
+
+
+def parse_remaining(text, source_label=None):
     """Accept only explicitly labelled remaining volume, never a used/total tile."""
     text = " ".join(text.split())
     match = re.fullmatch(
@@ -59,13 +63,12 @@ def parse_remaining(text):
         r"(?P<value>(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?)\s*(?P<unit>GB|MB)"
         r"(?:\s*(?:verbleibend|verfügbar|übrig|Restvolumen))?", text, re.I,
     )
-    if not match or not re.search(r"Restvolumen|Verbleibend|Verfügbar|Noch|übrig", text, re.I):
+    explicit_remaining = re.search(r"Restvolumen|Verbleibend|Verfügbar|Noch|übrig", text, re.I)
+    if not match or not (explicit_remaining or source_label == TOTAL_AVAILABLE_LABEL):
         raise Blocked("remaining_volume_unverified")
     amount = Decimal(match["value"].replace(".", "").replace(",", "."))
     mb = amount * (1000 if match["unit"].upper() == "GB" else 1)
-    # Compare in the displayed unit: exactly 1 GB must NOT pass the strict
-    # below-1-GB gate, regardless of decimal display conversion.
-    below_one_gb = amount < (Decimal("1") if match["unit"].upper() == "GB" else Decimal("1024"))
+    below_one_gb = mb < REFILL_THRESHOLD_MB
     return {"remaining_mb": float(mb), "remaining_gb": float(mb / 1000),
             "below_one_gb": bool(below_one_gb)}
 
@@ -107,7 +110,15 @@ async def inspect_page(page, target, selectors):
     account = await unique(page, selectors["account"])
     verify_account(await account.inner_text(), target)
     remaining = await unique(page, selectors["remaining"])
-    volume = parse_remaining(await remaining.inner_text())
+    remaining_text = await remaining.inner_text()
+    try:
+        volume = parse_remaining(remaining_text)
+    except Blocked:
+        # A bare amount is meaningful only inside the provider's exact available-volume tile.
+        label = await remaining.evaluate(
+            "(el) => el.closest('article[aria-label]')?.getAttribute('aria-label') ?? null"
+        )
+        volume = parse_remaining(remaining_text, label)
     tariff = await unique(page, selectors["tariff"])
     tariff_text = " ".join((await tariff.inner_text()).split())
     valid_tariff = bool(re.fullmatch(r"(?:LIDL Connect )?Unlimited on Demand [SML]", tariff_text, re.I))
