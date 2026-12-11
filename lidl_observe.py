@@ -24,6 +24,14 @@ SELECTORS = {
 }
 
 
+# Public page structure confirmed by Schleppi's read-only observer.
+DEFAULT_SELECTORS = {
+    "account": "app-current-msisdn > div",
+    "remaining": "app-consumptions-v2 article > div:nth-of-type(2)",
+    "tariff": "app-overview-tariff-info article > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)"
+}
+
+
 class Blocked(Exception):
     """Only fixed, non-personal reason codes may leave this module."""
 
@@ -59,11 +67,11 @@ def parse_remaining(text, source_label=None):
     """Accept only explicitly labelled remaining volume, never a used/total tile."""
     text = " ".join(text.split())
     match = re.fullmatch(
-        r"(?:(?:Restvolumen|Verbleibend|Verfügbar|Noch verfügbar|Noch)\s*:?\s*)?"
+        r"(?:(?:Verfügbares Gesamtvolumen|Restvolumen|Verbleibend|Verfügbar|Noch verfügbar|Noch)\s*:?\s*)?"
         r"(?P<value>(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?)\s*(?P<unit>GB|MB)"
         r"(?:\s*(?:verbleibend|verfügbar|übrig|Restvolumen))?", text, re.I,
     )
-    explicit_remaining = re.search(r"Restvolumen|Verbleibend|Verfügbar|Noch|übrig", text, re.I)
+    explicit_remaining = re.search(r"Verfügbares Gesamtvolumen|Restvolumen|Verbleibend|Verfügbar|Noch|übrig", text, re.I)
     if not match or not (explicit_remaining or source_label == TOTAL_AVAILABLE_LABEL):
         raise Blocked("remaining_volume_unverified")
     amount = Decimal(match["value"].replace(".", "").replace(",", "."))
@@ -77,7 +85,8 @@ def configuration():
     # An independent protected target is required; the login alone is not identity evidence.
     user, password = get_credential("LIDL_USER"), get_credential("LIDL_PASS")
     target = os.getenv("LIDL_EXPECTED_MSISDN", "").strip()
-    selectors = {key: os.getenv(name, "").strip() for key, name in SELECTORS.items()}
+    selectors = {key: os.getenv(name, "").strip() or DEFAULT_SELECTORS.get(key, "")
+                 for key, name in SELECTORS.items()}
     missing = [name for name, value in (("LIDL_USER", user), ("LIDL_PASS", password),
                ("LIDL_EXPECTED_MSISDN", target)) if not value]
     missing += [SELECTORS[key] for key in ("account", "remaining", "tariff") if not selectors[key]]

@@ -9,7 +9,7 @@ import lidl_observe as observe
 
 
 @pytest.mark.parametrize("text,mb", [
-    ("Restvolumen: 2.024 MB", 2024), ("Noch 2,024 GB verfügbar", 2024),
+    ("Verfügbares Gesamtvolumen\n0,78 GB", 780), ("Restvolumen: 2.024 MB", 2024), ("Noch 2,024 GB verfügbar", 2024),
     ("0 MB verbleibend", 0), ("Verfügbar: 512,5 MB", 512.5),
 ])
 def test_explicit_remaining_volume(text, mb):
@@ -75,6 +75,19 @@ def test_copied_numbers_are_normalized_for_login_and_target(monkeypatch, copied)
     config, missing = observe.configuration()
     assert not missing
     assert config[:3] == ("015123456789", " mock-password ", "015123456789")
+
+
+def test_confirmed_public_selectors_need_no_github_secrets(monkeypatch):
+    monkeypatch.setattr(observe, "get_credential",
+                        lambda name: "015123456789" if name == "LIDL_USER" else "mock")
+    monkeypatch.setenv("LIDL_EXPECTED_MSISDN", "015123456789")
+    for name in observe.SELECTORS.values():
+        monkeypatch.delenv(name, raising=False)
+    config, missing = observe.configuration()
+    assert not missing
+    selectors = config[3]
+    assert {key: selectors[key] for key in ("account", "remaining", "tariff")} == observe.DEFAULT_SELECTORS
+    assert not selectors["offer"] and not selectors["button"]
 
 
 def test_invalid_login_number_stops_before_browser(monkeypatch):

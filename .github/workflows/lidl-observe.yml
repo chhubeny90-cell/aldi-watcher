@@ -3,7 +3,7 @@ name: Lidl Connect Observe Only
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'feature/lidl-observe-only']
+    branches: [main, 'feature/lidl-observe-only', 'lidl-observe-live-20261211']
     paths:
       - '.github/workflows/lidl-observe.yml'
       - 'lidl_observe.py'
