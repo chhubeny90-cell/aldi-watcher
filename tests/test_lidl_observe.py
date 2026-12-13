@@ -164,14 +164,13 @@ def test_raw_provider_failure_is_not_logged(monkeypatch):
     assert result["remaining_gb"] is None
 
 
-def test_workflow_only_observes_with_read_permissions():
+def test_workflow_runtime_notice_has_read_permissions_and_manual_trigger():
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/lidl-observe.yml").read_text()
     assert "contents: read" in workflow
-    assert "AUTO_BOOK_ENABLED: 'false'" in workflow
-    assert "cron: '17 * * * *'" in workflow
-    assert "python lidl_observe.py" in workflow
-    assert "main.py" not in workflow and "free-1gb" not in workflow
+    assert "on:\n  workflow_dispatch:\n" in workflow
+    assert "cron:" not in workflow and "schedule:" not in workflow
     assert "pull_request_target" not in workflow
+    assert "contents: write" not in workflow
 
 def test_preflight_writes_non_observation_and_does_not_read_account(monkeypatch, tmp_path, capsys):
     configured(monkeypatch)
@@ -199,11 +198,16 @@ def test_preflight_missing_config_is_failure_and_preserves_report(monkeypatch, t
     assert report["observed_at"] is None
 
 
-def test_workflow_preflights_before_browser_install():
+def test_cloud_workflow_reports_local_runtime_without_provider_requests():
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/lidl-observe.yml").read_text()
-    assert workflow.index("python lidl_observe.py --preflight") < workflow.index("python -m playwright install")
-    assert workflow.index("python -m playwright install") < workflow.index("run: python lidl_observe.py\n")
-    assert "if: always()" in workflow
+    assert "Schleppi" in workflow
+    assert "lidl_local.py --service" in workflow
+    assert "A green result here is not a live-provider observation." in workflow
+    assert "No provider request was made" in workflow
+    assert "python lidl_observe.py" not in workflow
+    assert "playwright install" not in workflow
+    assert "secrets." not in workflow
+    assert "main.py" not in workflow and "free-1gb" not in workflow
 
 
 @pytest.mark.parametrize("ready", [False, True])
