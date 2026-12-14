@@ -713,6 +713,9 @@ async def run(args):
                         result['booking_blocker'] = journal_blocker(config)
                 interval = poll_interval(result)
                 result['poll_target_seconds'] = interval
+                # Supervisor uses completion time rather than the start of a slow read.
+                result['heartbeat_at'] = datetime.now(timezone.utc).isoformat()
+                result['watcher_pid'] = os.getpid()
                 write_json(STATUS, result)
                 record_cycle(result)
                 warning, message = warning_for(result)
