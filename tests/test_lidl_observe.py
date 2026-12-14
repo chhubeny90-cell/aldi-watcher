@@ -115,7 +115,8 @@ def test_notice_requires_exact_free_enabled_offer_and_never_clicks(enabled, offe
 
 @pytest.mark.parametrize("remaining,expected", [
     ("1 GB", False), ("1,00 GB", False), ("0,99 GB", True),
-    ("1.024 MB", False), ("1023 MB", True), ("1.000 MB", True),
+    ("1.024 MB", False), ("1023 MB", False), ("1.000 MB", False),
+    ("999,9 MB", True), ("0,9999 GB", True),
     ("2 GB", False),
 ])
 def test_manual_handoff_only_below_one_gb_with_verified_free_button(remaining, expected):
