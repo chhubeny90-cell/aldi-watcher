@@ -1,0 +1,33 @@
+name: Lidl local watcher offline validation
+
+on:
+  push:
+    branches: ['fix/lidl-local-20s-recovery-20261214']
+  pull_request:
+    paths: ['lidl_*.py', 'tests/test_lidl*.py', 'tests/test_windows_account_lock.py', '.github/workflows/lidl-local-offline.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - name: Verify local Lidl policy without provider access
+        run: >-
+          python -m pytest -q
+          tests/test_lidl_local.py tests/test_lidl_booking_preview.py
+          tests/test_lidl_local_booking.py tests/test_lidl_manual_release.py
+          tests/test_lidl_runtime_policy.py tests/test_lidl_overview_volume.py
+          tests/test_lidl_observe.py tests/test_lidl_refill_availability.py
+          tests/test_lidl_booking_safety.py tests/test_lidl_api_disabled.py
+      - name: Verify post-refill read-only diagnostics
+        run: python lidl_post_refill_check.py
