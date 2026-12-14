@@ -62,3 +62,13 @@ def test_total_volume_is_decimal_and_requires_source_label(text, expected):
     assert parse_remaining(text, 'Verfügbares Gesamtvolumen')['below_one_gb'] is expected
     with pytest.raises(Blocked):
         parse_remaining(text, 'Unlimited Refill')
+
+
+def test_cycle_log_excludes_credentials_account_identifiers_and_page_content(tmp_path):
+    with patch('lidl_local.STATE', tmp_path):
+        lidl_local.record_cycle(dict(checked_at='fixture-time', status='OBSERVING',
+                                     booking_enabled=True, credentials='private-fixture',
+                                     account='private-fixture', raw_dom='private-fixture'))
+    text = (tmp_path / 'cycles.jsonl').read_text(encoding='utf-8')
+    assert 'fixture-time' in text and 'OBSERVING' in text
+    assert 'private-fixture' not in text
