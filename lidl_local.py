@@ -193,6 +193,31 @@ async def ensure_authenticated(page, config, wait_for_account=True):
     return False
 
 
+async def wait_for_portal_view(page, config):
+    require_origin(page)
+    login = page.locator("input[type='password']:visible")
+    account = page.locator(config['selectors']['account'])
+    try:
+        await login.or_(account).first.wait_for(state='visible', timeout=6500)
+    except PlaywrightTimeout:
+        pass
+    require_origin(page)
+
+
+def record_cycle(result):
+    path = STATE / 'cycles.jsonl'
+    try:
+        if path.exists() and path.stat().st_size >= 5000000:
+            path.replace(STATE / 'cycles.previous.jsonl')
+        keys = ('checked_at','observed_at','status','reason','account_verified','tariff_matches',
+                'remaining_mb','refill_tile_display_mb','booking_enabled','booking_performed',
+                'booking_preview','booking_result','poll_target_seconds')
+        with path.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps({k:result.get(k) for k in keys}) + '\n')
+    except OSError:
+        pass
+
+
 class LoginBackoff:
     def __init__(self):
         self.next_attempt = 0
@@ -562,6 +587,8 @@ async def run(args):
                     response = await page.goto(PORTAL, wait_until='domcontentloaded', timeout=15000)
                     if response is not None and response.status >= 400:
                         raise Blocked('portal_access_blocked')
+                    # The Angular login form mounts after DOMContentLoaded.
+                    await wait_for_portal_view(page, config)
                     await authentication.ensure(page, config)
                     result = await observe_current_cycle(page, config)
                 except Blocked as exc:
@@ -602,6 +629,7 @@ async def run(args):
                 interval = poll_interval(result)
                 result['poll_target_seconds'] = interval
                 write_json(STATUS, result)
+                record_cycle(result)
                 warning, message = warning_for(result)
                 if warning and warning != last_warning:
                     write_json(STATE / 'data-warning.json', dict(at=result['checked_at'], kind=warning, message=message))
