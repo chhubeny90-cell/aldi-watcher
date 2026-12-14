@@ -25,7 +25,8 @@ def stamp(value):
 
 def amount(value):
     if type(value) in (float, int) and 0 <= value < math.inf:
-        return f"{value:,} MB".replace(",", " ").replace(".", ",")
+        number = int(value) if value == int(value) else value
+        return f"{number:,} MB".translate(str.maketrans(",.", ".,"))
     return "unbekannt"
 
 
@@ -46,18 +47,30 @@ def report(folder, now):
     if (s.get("status") != "OBSERVING" or s.get("account_verified") is not True
             or s.get("tariff_matches") is not True or s.get("booking_preview") == "portal_error"):
         return "\n".join(lines + ["Portal, SIM oder Tarif nicht sicher geprüft."])
+    tile = s.get("refill_tile_display_mb")
+    valid = (type(tile) in (float, int) and 0 <= tile <= 1000
+             and tile == s.get("refill_fraction_numerator_mb")
+             and s.get("refill_fraction_denominator_mb") == 1000)
+    if valid:
+        state = "voll" if tile == 1000 else "unter der Schwelle"
+        lines.insert(0, f"Refill: {amount(tile)} von 1.000 MB · {state}")
+    else:
+        lines.insert(0, "Refill-Stand nicht eindeutig")
     lines.append("Automatik: " + ("aktiv" if s.get("booking_enabled") is True else "nicht aktiv"))
     lines.append("Übersicht: " + amount(s.get("overview_available_mb")
                                         if s.get("overview_available_verified") is True else None))
-    lines.append("Refill-Anzeige: " + amount(s.get("refill_tile_display_mb")))
+
     lines.append("Nutzbares Gesamtvolumen: " + amount(s.get("combined_remaining_mb")
                                                      if s.get("combined_remaining_verified") is True else None))
     if s.get("booking_performed") is True and s.get("booking_result") == "success":
         lines.append("Kostenloser Refill bestätigt.")
-    elif s.get("booking_ready") is True and not s.get("booking_blocker"):
+    elif (valid and tile < 1000 and s.get("booking_enabled") is True
+          and s.get("booking_ready") is True and not s.get("booking_blocker")):
         lines.append("Refill bereit. Bestätigung steht noch aus.")
-    elif s.get("booking_preview") == "refill_full":
-        lines.append("Kachel voll. Kein weiterer Refill ausgelöst.")
+    elif valid and tile == 1000:
+        lines.append("Keine Nachbuchung erforderlich.")
+    elif valid and not s.get("booking_blocker") and s.get("booking_enabled") is True:
+        lines.append("Warte auf ein bestätigtes kostenloses Angebot.")
     else:
         lines.append("Keine bestätigte Buchung in dieser Prüfung.")
     return "\n".join(lines)
@@ -76,7 +89,9 @@ if __name__ == "__main__":
         label.pack(fill="both", expand=True)
 
         def refresh():
-            label.configure(text=report(folder, datetime.now(timezone.utc)))
+            view = report(folder, datetime.now(timezone.utc))
+            if label.cget("text") != view:
+                label.configure(text=view)
             root.after(5000, refresh)
 
         refresh()
