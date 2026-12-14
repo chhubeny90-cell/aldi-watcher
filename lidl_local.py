@@ -211,7 +211,8 @@ def record_cycle(result):
             path.replace(STATE / 'cycles.previous.jsonl')
         keys = ('checked_at','observed_at','status','reason','account_verified','tariff_matches',
                 'remaining_mb','refill_tile_display_mb','booking_enabled','booking_performed',
-                'booking_preview','booking_result','poll_target_seconds')
+                'booking_preview','booking_result','poll_target_seconds','recovery_event',
+                'session_save_failed')
         with path.open('a', encoding='utf-8') as stream:
             stream.write(json.dumps({k:result.get(k) for k in keys}) + '\n')
     except OSError:
@@ -274,6 +275,10 @@ def live_refill_authorized(config):
 
 
 def poll_interval(result):
+    if result.get('reason') == 'portal_rate_limited':
+        return max(120, result.get('retry_after_seconds', 120))
+    if result.get('reason') == 'portal_access_blocked':
+        return 120
     failed_read = (result.get('status') != 'OBSERVING'
                    or result.get('booking_preview') in {'portal_error', 'preview_evidence_unavailable'})
     return ERROR_POLL_SECONDS if failed_read else HEALTHY_POLL_SECONDS
@@ -295,12 +300,65 @@ def journal_blocker(config):
 
 
 def acknowledge_previous_attempts(config):
-    """Apply the owner's restart policy without claiming provider success."""
+    """Never blanket-release journal entries merely because a process restarts."""
+    return 0
+
+
+class RefillRecovery:
+    """Release exactly one UNKNOWN after two fresh, verified full-tile reads.
+
+    This establishes current service recovery, not the origin of a past refill.
+    The journal retains UNKNOWN and records the release separately.
+    """
+    def __init__(self):
+        self.previous = None
+
+    def candidate(self, result, blocker, now):
+        old = self.previous
+        self.previous = None
+        if (not blocker or blocker.get('reason') != 'unresolved_unknown'
+                or not blocker.get('recharge_id')
+                or result.get('booking_preview') != 'refill_full'
+                or result.get('status') != 'OBSERVING'
+                or result.get('account_verified') is not True
+                or result.get('tariff_matches') is not True
+                or result.get('refill_tile_display_mb') != 1000
+                or result.get('refill_fraction_numerator_mb') != 1000
+                or result.get('refill_fraction_denominator_mb') != 1000):
+            return None
+        try:
+            observed = datetime.fromisoformat(result['observed_at'])
+            age = (now - observed).total_seconds()
+            if not 0 <= age <= 60:
+                return None
+        except (KeyError, TypeError, ValueError):
+            return None
+        rid = blocker['recharge_id']
+        self.previous = (rid, observed)
+        if old and old[0] == rid and 10 <= (observed - old[1]).total_seconds() <= 120:
+            return rid
+        # A duplicate or out-of-order reading must not advance the evidence.
+        if old and old[0] == rid and observed <= old[1]:
+            self.previous = old
+        return None
+
+
+def reconcile_full_refill(config, recovery, result, blocker):
     if not live_refill_authorized(config) or config.get('acknowledge_unknown_on_restart') is not True:
-        return 0
-    key = hashlib.sha256(normalize_phone(config['expected_number']).encode('ascii')).hexdigest()
-    db = Database(str(STATE / 'refill-transactions.sqlite'))
-    return db.acknowledge_at_restart(key, 'owner_restart_policy_2026-12-14')
+        recovery.previous = None
+        return blocker
+    rid = recovery.candidate(result, blocker, datetime.now(timezone.utc))
+    if rid is None:
+        return blocker
+    try:
+        key = hashlib.sha256(normalize_phone(config['expected_number']).encode('ascii')).hexdigest()
+        db = Database(str(STATE / 'refill-transactions.sqlite'))
+        db.manually_release_unknown(rid, 'lidlconnect', key, 'owner_policy_verified_full_refill_recovery')
+        result['recovery_event'] = 'service_restored_refill_full_origin_unverified'
+        recovery.previous = None
+        return journal_blocker(config)
+    except Exception:
+        return blocker
 
 
 async def check(page, config):
@@ -579,12 +637,32 @@ async def run(args):
                 await page.goto(PORTAL, wait_until='domcontentloaded', timeout=45000)
                 config = await setup(page)
             authentication = LoginBackoff()
+            recovery = RefillRecovery()
+            context_closed = asyncio.Event()
+            context.on('close', lambda *_: context_closed.set())
             notified = False
             last_warning = None
             while True:
                 started = asyncio.get_running_loop().time()
+                if context_closed.is_set():
+                    raise Blocked('browser_context_closed')
+                retry_after = 120
                 try:
+                    if page.is_closed():
+                        page = await context.new_page()
+                        page.set_default_timeout(10000)
                     response = await page.goto(PORTAL, wait_until='domcontentloaded', timeout=15000)
+                    if response is not None and response.status == 429:
+                        from email.utils import parsedate_to_datetime
+                        raw = response.headers.get('retry-after', '')
+                        try:
+                            retry_after = int(raw)
+                        except ValueError:
+                            try:
+                                retry_after = int((parsedate_to_datetime(raw) - datetime.now(timezone.utc)).total_seconds()) + 1
+                            except (TypeError, ValueError, OverflowError):
+                                retry_after = 120
+                        raise Blocked('portal_rate_limited')
                     if response is not None and response.status >= 400:
                         raise Blocked('portal_access_blocked')
                     # The Angular login form mounts after DOMContentLoaded.
@@ -593,16 +671,23 @@ async def run(args):
                     result = await observe_current_cycle(page, config)
                 except Blocked as exc:
                     result = {**report_base(), 'status': 'BLOCKED', 'reason': str(exc)}
+                    if str(exc) == 'portal_rate_limited':
+                        result['retry_after_seconds'] = max(120, retry_after)
                 except Exception:
                     result = {**report_base(), 'status': 'BLOCKED', 'reason': 'session_or_portal_unavailable'}
                 else:
                     if result['status'] == 'OBSERVING':
-                        await save_session(context, page=page)
+                        try:
+                            await save_session(context, page=page)
+                        except Exception:
+                            result['session_save_failed'] = True
                 if 'booking_preview' not in result:
                     result = await apply_booking_preview(page, result)
                 enabled = (args.service and not args.once and not args.setup
                            and live_refill_authorized(config))
                 blocker = journal_blocker(config) if enabled else None
+                if enabled:
+                    blocker = reconcile_full_refill(config, recovery, result, blocker)
                 if config.get('enable_live_refill') is True and not live_refill_authorized(config):
                     blocker = dict(reason='authorized_sim_or_tariff_mismatch')
                 result.update(booking_module='connected', booking_enabled=enabled,
@@ -633,7 +718,23 @@ async def run(args):
                 warning, message = warning_for(result)
                 if warning and warning != last_warning:
                     write_json(STATE / 'data-warning.json', dict(at=result['checked_at'], kind=warning, message=message))
-                    notify(message)
+                    try:
+                        notify(message)
+                    except OSError:
+                        pass
+                elif (not warning and result.get('status') == 'OBSERVING'
+                      and result.get('account_verified') is True
+                      and result.get('tariff_matches') is True
+                      and result.get('booking_preview') in {'refill_full', 'would_book_free_1gb', 'free_offer_not_verified'}):
+                    warning_path = STATE / 'data-warning.json'
+                    try:
+                        if warning_path.exists():
+                            prior = json.loads(warning_path.read_text(encoding='utf-8'))
+                            if prior.get('kind') != 'resolved':
+                                write_json(warning_path, dict(at=result['checked_at'], kind='resolved',
+                                                              previous_kind=prior.get('kind')))
+                    except (OSError, ValueError):
+                        pass
                 last_warning = warning
                 available = (result.get('refill_available') is True and result.get('tariff_matches') is True
                              and result.get('booking_blocker') is None and not enabled)
