@@ -18,6 +18,7 @@ from lidl_overview_volume import VolumeEvidenceError, parse_overview_volume
 from lidl_refill_display_notice import refill_notice_from_card
 from lidl_booking_preview import preview
 from lidl_local_booking import execute_refill
+from lidl_receipt_capture import ReceiptCapture, RECEIPT_TEXT
 from lidl_local_database import Database
 
 STATE = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'LidlWatcher'
@@ -512,6 +513,15 @@ async def book_local_candidate(page, config, evidence=None):
     if not live_refill_authorized(config):
         return 'authorized_sim_or_tariff_mismatch'
 
+    capture = ReceiptCapture(page)
+
+    async def prepare(button):
+        require_origin(page)
+        await capture.arm(button)
+        if evidence is not None:
+            evidence['confirmation_method'] = 'dom_observer_before_click'
+            write_json(STATE / 'last-refill-attempt.json', evidence)
+
     async def read():
         return await apply_booking_preview(page, await check(page, config))
 
@@ -533,25 +543,42 @@ async def book_local_candidate(page, config, evidence=None):
         receipt_observed_at = None
         while asyncio.get_running_loop().time() < deadline:
             require_origin(page)
+            captured = await capture.read()
+            if captured.get('error_observed'):
+                return {}
             if any([await el.is_visible() for el in
                     await page.get_by_text("Ein Fehler ist aufgetreten", exact=True).all()]):
                 return {}
-            if not saw_receipt and await has_exact_refill_receipt(page):
+            if not saw_receipt and captured.get('clicked') and captured.get('receipt_observed_at'):
                 saw_receipt = True
-                receipt_observed_at = datetime.now(timezone.utc).isoformat()
+                receipt_observed_at = captured['receipt_observed_at']
+                if evidence is not None:
+                    evidence.update(fresh_provider_receipt=True, receipt_observed_at=receipt_observed_at,
+                                    confirmation_text=RECEIPT_TEXT)
+                    write_json(STATE / 'last-refill-attempt.json', evidence)
             if saw_receipt:
                 post = await read()
                 if post['status'] != 'OBSERVING' or post['booking_preview'] == 'portal_error':
                     return {}
                 if post['booking_preview'] == 'refill_full':
                     return dict(post, fresh_provider_receipt=True, receipt_observed_at=receipt_observed_at,
-                                confirmation_text='Refill erfolgreich ausgef\u00fchrt')
+                                confirmation_text=RECEIPT_TEXT)
             await asyncio.sleep(0.5)
+        if evidence is not None:
+            evidence['confirmation_wait_expired'] = True
         return {}
 
     target = normalize_phone(config['expected_number'])
     key = hashlib.sha256(target.encode('ascii')).hexdigest()
-    return await execute_refill(Database(str(STATE / 'refill-transactions.sqlite')), key, read, locate, confirm, evidence)
+    try:
+        outcome = await execute_refill(Database(str(STATE / 'refill-transactions.sqlite')),
+                                       key, read, locate, confirm, evidence, prepare=prepare)
+        if evidence is not None and evidence.get('recharge_id'):
+            evidence['outcome'] = outcome
+            write_json(STATE / 'last-refill-attempt.json', evidence)
+        return outcome
+    finally:
+        await capture.close()
 
 
 async def run(args):
