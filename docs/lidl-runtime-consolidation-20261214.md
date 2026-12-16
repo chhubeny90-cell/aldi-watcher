@@ -86,6 +86,17 @@ inspection of iOS notification, blocked-sender or unknown-sender settings.
 
 ## Verification
 
+Follow-up on 14 December at 16:58 MEZ: the existing local source additionally
+waits for the asynchronously mounted login/account view before checking login,
+and writes an allowlisted, size-bounded cycle log. These running changes are
+preserved and synchronized here without replacing or restarting the service.
+The saved receipt from 07:23:30–07:23:33 MEZ records 930 MB to 1,000 MB,
+a fresh provider receipt and SUCCESS in the journal for the configured Lidl
+account. This verifies one local booking after deployment, not a hosted run or
+continuous availability. Later reads again show a portal error and missing
+tariff data. A later old UNKNOWN is acknowledged under the owner's existing
+release policy, preserving its history rather than inventing SUCCESS.
+
 - Linux full suite: 1,978 passed, 3 skipped, 12 subtests passed.
 - Focused Lidl Linux suite: 159 passed, 2 platform-specific skips.
 - Windows staged suite: 120 passed in total, including DPAPI and cross-process

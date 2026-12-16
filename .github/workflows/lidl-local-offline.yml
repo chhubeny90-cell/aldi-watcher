@@ -24,7 +24,7 @@ jobs:
       - name: Verify local Lidl policy without provider access
         run: >-
           python -m pytest -q
-          tests/test_lidl_local.py tests/test_lidl_booking_preview.py
+          tests/test_lidl_local.py tests/test_lidl_local_status.py tests/test_lidl_booking_preview.py
           tests/test_lidl_local_booking.py tests/test_lidl_manual_release.py
           tests/test_lidl_runtime_policy.py tests/test_lidl_overview_volume.py
           tests/test_lidl_observe.py tests/test_lidl_refill_availability.py

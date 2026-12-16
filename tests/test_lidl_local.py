@@ -146,6 +146,16 @@ class LocalWatcherTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await login_once(self.page, self.config))
         self.assertEqual(await self.page.evaluate('window.loginClicks'), 1)
 
+    async def test_delayed_spa_login_is_visible_before_authentication_check(self):
+        from lidl_local import wait_for_portal_view
+        await self.page.set_content('<div>Loading</div>')
+        await self.page.evaluate('''() => setTimeout(() => {
+          document.body.innerHTML='<input type="tel"><input type="password">';
+        }, 150)''')
+        self.assertFalse(await self.page.locator('input[type=password]').is_visible())
+        await wait_for_portal_view(self.page, self.config)
+        self.assertTrue(await self.page.locator('input[type=password]').is_visible())
+
     async def test_waits_until_visible_spa_components_contain_real_account_data(self):
         await self.page.set_content('<div id="account" style="min-height:20px"></div><div id="remaining">Laden</div><div id="tariff"></div>')
         self.assertTrue(await self.page.locator('#account').is_visible())
