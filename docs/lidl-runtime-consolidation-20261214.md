@@ -49,6 +49,27 @@ Windows account locking and acknowledgement support are isolated in
 unchanged. Deployment retains source rollback copies and private config/journal
 backups. Only the same local watcher service is restarted, not Windows.
 
+## UI mapping: the free 1 GB Refill button
+
+- In the Lidl Connect overview, the target is **„Refill aktivieren“** inside the
+  **„Unlimited Refill“** card. A portal variant displayed the accessible name
+  **„Datenvolumen per Refill wieder auffüllen“**. Do not select by blue color
+  or screen position.
+- On 16 December, the local configuration used
+  `app-consumptions-refill-v2 section > div:nth-of-type(1)` for the offer and
+  `:scope > button` within it. These are observed selectors, not a guarantee
+  about future portal layouts. An ambiguous, hidden or disabled match is not a
+  booking target. **„Guthaben aufladen“**, **„Datenvolumen dazubuchen“** and
+  **„Stornieren“** are not substitutes.
+- Visibility does not imply eligibility. Preserve verified account and tariff,
+  an unambiguous active free **1 GB** offer, and a Refill-card balance strictly
+  below **1,000 MB**. Do not use the general volume overview or bypass an
+  unresolved or concurrent attempt. Count success only with a fresh provider
+  receipt and matching post-booking evidence.
+- At 02:18 MEZ on 16 December the Watcher read **1,000 / 1,000 MB** and recorded
+  `refill_full`. This confirms card recognition, not live button activation
+  or a new successful booking.
+
 ## Notifications
 
 The watcher emits a local Windows notice and a private `data-warning.json` on a
