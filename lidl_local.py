@@ -22,7 +22,7 @@ from lidl_receipt_capture import ReceiptCapture, RECEIPT_TEXT
 from lidl_local_database import Database
 from lidl_recovery_state import (ProviderHold, RecoveryStateError, heartbeat,
                                  atomic_json, booking_marker, retry_after_seconds,
-                                 BookingGate, BookingGateBusy)
+                                 BookingGate, BookingGateBusy, acceptance_read_only)
 
 STATE = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'LidlWatcher'
 CONFIG = STATE / 'config.json'
@@ -836,7 +836,12 @@ async def run(args):
                         # The Angular login form mounts after DOMContentLoaded.
                         await wait_for_portal_view(page, config)
                         network.login_form = await login_form_visible(page)
-                        network.login_submitted = bool(await authentication.ensure(page, config))
+                        if acceptance_read_only(STATE):
+                            if network.login_form:
+                                raise Blocked('manual_login_required')
+                            network.login_submitted = False
+                        else:
+                            network.login_submitted = bool(await authentication.ensure(page, config))
                         result = await observe_current_cycle(page, config)
                     except Blocked as exc:
                         result = {**report_base(), 'status': 'BLOCKED', 'reason': str(exc)}
@@ -869,8 +874,10 @@ async def run(args):
                 result['provider_error_streak'] = hold.streak
                 result['provider_reload_skipped'] = skipped
                 result['provider_retry_after_seconds'] = hold.remaining()
+                acceptance = acceptance_read_only(STATE)
                 enabled = (args.service and not args.once and not args.setup
-                           and live_refill_authorized(config))
+                           and not acceptance and live_refill_authorized(config))
+                result['acceptance_read_only'] = acceptance
                 blocker = journal_blocker(config) if enabled else None
                 if enabled:
                     blocker = reconcile_full_refill(config, recovery, result, blocker)
@@ -887,6 +894,8 @@ async def run(args):
                     evidence = {}
                     try:
                         with BookingGate(STATE / 'booking-watchdog.lock'):
+                            if acceptance_read_only(STATE):
+                                raise BookingGateBusy('acceptance_read_only')
                             atomic_json(booking_marker(STATE), {'started_at': datetime.now(timezone.utc).isoformat(),
                                                                 'watcher_pid': os.getpid()})
                             write_json(STATUS, heartbeat({**result, 'poll_target_seconds': 20}, phase='booking'))
@@ -936,7 +945,7 @@ async def run(args):
                     except (OSError, ValueError):
                         pass
                 last_warning = warning
-                available = (result.get('refill_available') is True and result.get('tariff_matches') is True
+                available = (not acceptance and result.get('refill_available') is True and result.get('tariff_matches') is True
                              and result.get('booking_blocker') is None and not enabled)
                 if available and not notified:
                     # Durable local notice plus Windows notification sound. No external messaging.

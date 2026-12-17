@@ -79,3 +79,12 @@ def test_hold_can_extend_without_extra_streak(tmp_path):
     h.extend(minimum=400)
     h = ProviderHold(p, clock=lambda: 1100)
     assert h.remaining() == 300 and h.streak == 1
+
+
+def test_acceptance_marker_is_persistent_and_content_independent(tmp_path):
+    from lidl_recovery_state import acceptance_read_only
+    assert not acceptance_read_only(tmp_path)
+    marker = tmp_path / 'acceptance-read-only.json'
+    marker.write_text('invalid but still blocks')
+    assert acceptance_read_only(tmp_path)
+    assert marker.exists()

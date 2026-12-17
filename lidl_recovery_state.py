@@ -123,3 +123,8 @@ class BookingGate:
         # Closing the OS handle releases the lock, including after process death.
         self.stream.close()
         self.stream = None
+
+
+def acceptance_read_only(state):
+    """Presence only: never auto-clear this deliberate maintenance mode."""
+    return (state / 'acceptance-read-only.json').exists()
