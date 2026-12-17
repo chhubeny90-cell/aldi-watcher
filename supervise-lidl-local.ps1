@@ -8,6 +8,7 @@ $startupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'LidlWatcher.
 $mutexName = 'Local\LidlWatcherSupervisor-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $mutex = New-Object System.Threading.Mutex($false, $mutexName)
 $owned = $false
+$restartGate = $null
 
 function Get-WatcherProcesses {
     @(Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" |
@@ -39,6 +40,13 @@ try {
     if (-not (Test-Path -LiteralPath $startupLink)) { return } # intentional stop
     if (-not (Test-Path -LiteralPath $python) -or -not (Test-Path -LiteralPath $scriptPath)) {
         throw 'Watcher executable or entry point missing.'
+    }
+    # Do not let a booking start between the final marker check and Stop-Process.
+    if ($Apply) {
+        try {
+            $restartGate = [IO.File]::Open((Join-Path $state 'booking-watchdog.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
+            $restartGate.Lock(0, 1)
+        } catch { Write-SupervisorEvent 'booking_gate_busy_no_restart'; return }
     }
     if (Test-Path -LiteralPath (Join-Path $state 'booking-inflight.json')) {
         Write-SupervisorEvent 'booking_inflight_no_restart'; return
@@ -115,6 +123,7 @@ try {
         Write-SupervisorEvent 'restart_requested'
     }
 } finally {
+    if ($null -ne $restartGate) { $restartGate.Dispose() }
     if ($owned) { $mutex.ReleaseMutex() }
     $mutex.Dispose()
 }

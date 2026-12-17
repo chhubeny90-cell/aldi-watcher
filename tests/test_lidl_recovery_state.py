@@ -51,3 +51,31 @@ def test_retry_after_parses_seconds_and_date():
     assert retry_after_seconds('300', now) == 300
     assert retry_after_seconds('Thu, 17 Dec 2026 09:05:00 GMT', now) == 300
     assert retry_after_seconds('invalid', now) == 120
+
+
+def test_booking_gate_cross_process(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from lidl_recovery_state import BookingGate
+    p = tmp_path / 'gate.lock'
+    script = ("from pathlib import Path; import sys\n"
+              "from lidl_recovery_state import BookingGate, BookingGateBusy\n"
+              "try:\n    with BookingGate(Path(sys.argv[1])): pass\n"
+              "except BookingGateBusy:\n    sys.exit(3)\n")
+    env = dict(os.environ)
+    env['PYTHONPATH'] = str(__import__('pathlib').Path(__import__('lidl_recovery_state').__file__).parent)
+    def attempt():
+        return subprocess.run([sys.executable, '-B', '-c', script, str(p)], env=env, timeout=10).returncode
+    with BookingGate(p):
+        assert attempt() == 3
+    assert attempt() == 0
+
+
+def test_hold_can_extend_without_extra_streak(tmp_path):
+    p = tmp_path / 'hold.json'
+    h = ProviderHold(p, clock=lambda: 1000)
+    h.fail(minimum=120)
+    h.extend(minimum=400)
+    h = ProviderHold(p, clock=lambda: 1100)
+    assert h.remaining() == 300 and h.streak == 1

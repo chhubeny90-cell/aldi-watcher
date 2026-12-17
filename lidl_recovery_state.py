@@ -55,6 +55,11 @@ class ProviderHold:
         self.denied = self.denied or denied
         self._save()
 
+    def extend(self, *, minimum=0, denied=False):
+        self.until = max(self.until, self.clock() + minimum)
+        self.denied = self.denied or denied
+        self._save()
+
     def success(self):
         if self.denied:
             return
@@ -85,3 +90,36 @@ def heartbeat(result, *, phase='cycle', now=None, pid=None):
 
 def booking_marker(state):
     return state / 'booking-inflight.json'
+
+
+class BookingGateBusy(RuntimeError):
+    pass
+
+
+class BookingGate:
+    """Cross-process lock; Windows FileStream.Lock uses the same byte range."""
+    def __init__(self, path):
+        self.path = path
+        self.stream = None
+
+    def __enter__(self):
+        try:
+            self.stream = self.path.open('a+b')
+            self.stream.seek(0)
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(self.stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if self.stream is not None:
+                self.stream.close()
+                self.stream = None
+            raise BookingGateBusy('booking_watchdog_gate_busy') from exc
+        return self
+
+    def __exit__(self, *_):
+        # Closing the OS handle releases the lock, including after process death.
+        self.stream.close()
+        self.stream = None

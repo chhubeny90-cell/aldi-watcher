@@ -21,7 +21,8 @@ from lidl_local_booking import execute_refill
 from lidl_receipt_capture import ReceiptCapture, RECEIPT_TEXT
 from lidl_local_database import Database
 from lidl_recovery_state import (ProviderHold, RecoveryStateError, heartbeat,
-                                 atomic_json, booking_marker, retry_after_seconds)
+                                 atomic_json, booking_marker, retry_after_seconds,
+                                 BookingGate, BookingGateBusy)
 
 STATE = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'LidlWatcher'
 CONFIG = STATE / 'config.json'
@@ -689,6 +690,7 @@ class NetworkDiagnostics:
         self.login_form = None
         self.login_submitted = False
         self.navigation_http = None
+        self.retry_after = 0
         self.console_errors = 0
         self.page_errors = 0
 
@@ -718,6 +720,8 @@ class NetworkDiagnostics:
             code = int(response.status)
             if 100 <= code <= 599:
                 self.add(f'{scope}:{kind}:{method}:HTTP_{code}')
+            if scope == 'lidl' and kind in ('xhr', 'fetch', 'document') and code == 429:
+                self.retry_after = max(self.retry_after, retry_after_seconds(response.headers.get('retry-after')))
         except Exception:
             self.dropped += 1
 
@@ -849,7 +853,9 @@ async def run(args):
                                        or any(code.startswith('5') for code in http_codes))
                     if provider_failed:
                         if result.get('reason') != 'portal_access_blocked':
-                            hold.fail(minimum=120 if '429' in http_codes else 0, denied=denied)
+                            hold.fail(minimum=max(network.retry_after, 120 if '429' in http_codes else 0), denied=denied)
+                        elif network.retry_after or denied:
+                            hold.extend(minimum=network.retry_after, denied=denied)
                         result['read_reason'] = result.get('reason')
                         result.update(status='BLOCKED', booking_preview='portal_error',
                                       reason='provider_access_denied_requires_review' if hold.denied else 'provider_error_visible')
@@ -879,16 +885,20 @@ async def run(args):
                                   notice=None, manual_refill_url=None)
                 elif enabled and result['booking_preview'] == 'would_book_free_1gb':
                     evidence = {}
-                    atomic_json(booking_marker(STATE), {'started_at': datetime.now(timezone.utc).isoformat(),
-                                                        'watcher_pid': os.getpid()})
-                    write_json(STATUS, heartbeat({**result, 'poll_target_seconds': 20}, phase='booking'))
-                    booking_result = await book_local_candidate(page, config, evidence)
-                    # Preserve marker if a pending/unknown journal state cannot be checked.
-                    after_blocker = journal_blocker(config)
-                    if not after_blocker or after_blocker.get('reason') == 'unresolved_unknown':
-                        booking_marker(STATE).unlink()
-                    else:
-                        raise Blocked('booking_inflight_requires_review')
+                    try:
+                        with BookingGate(STATE / 'booking-watchdog.lock'):
+                            atomic_json(booking_marker(STATE), {'started_at': datetime.now(timezone.utc).isoformat(),
+                                                                'watcher_pid': os.getpid()})
+                            write_json(STATUS, heartbeat({**result, 'poll_target_seconds': 20}, phase='booking'))
+                            booking_result = await book_local_candidate(page, config, evidence)
+                            # Preserve marker if a pending/unknown journal state cannot be checked.
+                            after_blocker = journal_blocker(config)
+                            if not after_blocker or after_blocker.get('reason') == 'unresolved_unknown':
+                                booking_marker(STATE).unlink()
+                            else:
+                                raise Blocked('booking_inflight_requires_review')
+                    except BookingGateBusy:
+                        booking_result = 'watchdog_gate_busy'
                     result.update(booking_result=booking_result, booking_performed=booking_result == 'success',
                                   refill_available=False, notice=None, manual_refill_url=None,
                                   booking_evidence=evidence, booking_ready=False)
