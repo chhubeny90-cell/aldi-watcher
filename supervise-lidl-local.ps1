@@ -40,6 +40,21 @@ try {
     if (-not (Test-Path -LiteralPath $python) -or -not (Test-Path -LiteralPath $scriptPath)) {
         throw 'Watcher executable or entry point missing.'
     }
+    if (Test-Path -LiteralPath (Join-Path $state 'booking-inflight.json')) {
+        Write-SupervisorEvent 'booking_inflight_no_restart'; return
+    }
+    $holdPath = Join-Path $state 'provider-hold.json'
+    if (Test-Path -LiteralPath $holdPath) {
+        try {
+            $hold = Get-Content -LiteralPath $holdPath -Raw | ConvertFrom-Json
+            if ($hold.denied -isnot [bool] -or $null -eq $hold.until) { throw 'invalid hold' }
+            $until = [double]$hold.until
+            if ([double]::IsNaN($until) -or [double]::IsInfinity($until) -or $until -lt 0) { throw 'invalid hold' }
+            if ($hold.denied -or $until -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) {
+                Write-SupervisorEvent 'provider_hold_no_restart'; return
+            }
+        } catch { Write-SupervisorEvent 'provider_hold_unverified_no_restart'; return }
+    }
     $running = @(Get-WatcherProcesses)
     if ($running.Count -eq 0) {
         Write-SupervisorEvent 'watcher_missing'
@@ -53,6 +68,7 @@ try {
         $status = Get-Content -LiteralPath (Join-Path $state 'status.json') -Raw | ConvertFrom-Json
         if (-not $status.heartbeat_at -or -not $status.watcher_pid -or
             [int]$status.watcher_pid -notin $ids) { return }
+        if ($status.watchdog_phase -eq 'booking' -or $status.booking_blocker.reason -in @('unresolved_pending','booking_journal_unavailable')) { return }
         $heartbeat = [DateTimeOffset]::Parse([string]$status.heartbeat_at)
         $owner = $running | Where-Object { [int]$_.ProcessId -eq [int]$status.watcher_pid }
         if ($heartbeat -lt [DateTimeOffset]$owner.CreationDate) { return }
@@ -80,6 +96,13 @@ try {
     $latest = Get-Content -LiteralPath (Join-Path $state 'status.json') -Raw | ConvertFrom-Json
     if ($latest.heartbeat_at -ne $status.heartbeat_at -or $latest.watcher_pid -ne $status.watcher_pid) { return }
     if (-not (Test-Path -LiteralPath $startupLink)) { return }
+    if ((Test-Path -LiteralPath (Join-Path $state 'booking-inflight.json')) -or $latest.watchdog_phase -eq 'booking' -or $latest.booking_blocker.reason -in @('unresolved_pending','booking_journal_unavailable')) { return }
+    if (Test-Path -LiteralPath $holdPath) {
+        try {
+            $latestHold = Get-Content -LiteralPath $holdPath -Raw | ConvertFrom-Json
+            if ($latestHold.denied -isnot [bool] -or $null -eq $latestHold.until -or $latestHold.denied -or [double]$latestHold.until -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) { return }
+        } catch { return }
+    }
     Set-Content -LiteralPath $lastPath -Value ([DateTimeOffset]::UtcNow.ToString('o')) -Encoding ASCII
     foreach ($p in @($roots) + @($running | Where-Object { $_.ProcessId -ne $roots[0].ProcessId })) {
         $live = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.ProcessId)

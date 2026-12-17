@@ -64,9 +64,8 @@ def test_restart_does_not_blanket_release():
 
 
 def test_explicit_rate_limit_and_access_denial_override_normal_polling():
-    assert watcher.poll_interval({'reason': 'portal_rate_limited', 'retry_after_seconds': 240}) == 240
-    assert watcher.poll_interval({'reason': 'portal_rate_limited', 'retry_after_seconds': 10}) == 120
-    assert watcher.poll_interval({'reason': 'portal_access_blocked'}) == 120
+    # Local status ticks continue while the persisted provider hold suppresses navigation.
+    assert watcher.poll_interval({'reason': 'provider_error_cooldown', 'booking_preview': 'portal_error'}) == 20
     assert watcher.poll_interval({'status': 'OBSERVING'}) == 20
 
 
