@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from core.database import RechargeLockedError
 
 
-async def execute_refill(db, account_key, read, locate, confirm, evidence=None):
+async def execute_refill(db, account_key, read, locate, confirm, evidence=None, *, prepare=None):
     '''Revalidate under the account lock; never retry a click or an unknown outcome.'''
     try:
         with db.account_lock('lidlconnect', account_key):
@@ -19,8 +19,15 @@ async def execute_refill(db, account_key, read, locate, confirm, evidence=None):
             if evidence is not None:
                 evidence.update(recharge_id=rid, refill_before_mb=before.get('refill_tile_display_mb'),
                                 attempted_at=datetime.now(timezone.utc).isoformat())
+            stage = 'prepare'
             try:
+                if prepare is not None:
+                    await prepare(button)
+                stage = 'click'
                 await button.click(timeout=5000)
+                if evidence is not None:
+                    evidence['click_completed'] = True
+                stage = 'confirm'
                 post = await confirm()
                 if not (
                     post.get('status') == 'OBSERVING'
@@ -41,7 +48,10 @@ async def execute_refill(db, account_key, read, locate, confirm, evidence=None):
                                     confirmation_text=post.get('confirmation_text'),
                                     observed_at=post.get('observed_at'))
                 return 'success'
-            except Exception:
+            except Exception as exc:
+                if evidence is not None:
+                    evidence['failure_stage'] = stage
+                    evidence['failure_type'] = type(exc).__name__
                 # The click might have reached Lidl even if the browser reports an error.
                 db.set_recharge_status(rid, 'UNKNOWN', 'booking_outcome_unverified')
                 return 'unknown_no_retry'

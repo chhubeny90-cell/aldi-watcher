@@ -18,7 +18,11 @@ from lidl_overview_volume import VolumeEvidenceError, parse_overview_volume
 from lidl_refill_display_notice import refill_notice_from_card
 from lidl_booking_preview import preview
 from lidl_local_booking import execute_refill
+from lidl_receipt_capture import ReceiptCapture, RECEIPT_TEXT
 from lidl_local_database import Database
+from lidl_recovery_state import (ProviderHold, RecoveryStateError, heartbeat,
+                                 atomic_json, booking_marker, retry_after_seconds,
+                                 BookingGate, BookingGateBusy, acceptance_read_only)
 
 STATE = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'LidlWatcher'
 CONFIG = STATE / 'config.json'
@@ -211,7 +215,9 @@ def record_cycle(result):
             path.replace(STATE / 'cycles.previous.jsonl')
         keys = ('checked_at','observed_at','status','reason','account_verified','tariff_matches',
                 'remaining_mb','refill_tile_display_mb','booking_enabled','booking_performed',
-                'booking_preview','booking_result','poll_target_seconds')
+                'booking_preview','booking_result','poll_target_seconds','read_reason',
+                'provider_error_streak','provider_reload_skipped','provider_retry_after_seconds','network_diagnostics',
+                'recovery_event','session_save_failed','heartbeat_at','watchdog_phase')
         with path.open('a', encoding='utf-8') as stream:
             stream.write(json.dumps({k:result.get(k) for k in keys}) + '\n')
     except OSError:
@@ -295,12 +301,65 @@ def journal_blocker(config):
 
 
 def acknowledge_previous_attempts(config):
-    """Apply the owner's restart policy without claiming provider success."""
+    """Never blanket-release journal entries merely because a process restarts."""
+    return 0
+
+
+class RefillRecovery:
+    """Release exactly one UNKNOWN after two fresh, verified full-tile reads.
+
+    This establishes current service recovery, not the origin of a past refill.
+    The journal retains UNKNOWN and records the release separately.
+    """
+    def __init__(self):
+        self.previous = None
+
+    def candidate(self, result, blocker, now):
+        old = self.previous
+        self.previous = None
+        if (not blocker or blocker.get('reason') != 'unresolved_unknown'
+                or not blocker.get('recharge_id')
+                or result.get('booking_preview') != 'refill_full'
+                or result.get('status') != 'OBSERVING'
+                or result.get('account_verified') is not True
+                or result.get('tariff_matches') is not True
+                or result.get('refill_tile_display_mb') != 1000
+                or result.get('refill_fraction_numerator_mb') != 1000
+                or result.get('refill_fraction_denominator_mb') != 1000):
+            return None
+        try:
+            observed = datetime.fromisoformat(result['observed_at'])
+            age = (now - observed).total_seconds()
+            if not 0 <= age <= 60:
+                return None
+        except (KeyError, TypeError, ValueError):
+            return None
+        rid = blocker['recharge_id']
+        self.previous = (rid, observed)
+        if old and old[0] == rid and 10 <= (observed - old[1]).total_seconds() <= 120:
+            return rid
+        # A duplicate or out-of-order reading must not advance the evidence.
+        if old and old[0] == rid and observed <= old[1]:
+            self.previous = old
+        return None
+
+
+def reconcile_full_refill(config, recovery, result, blocker):
     if not live_refill_authorized(config) or config.get('acknowledge_unknown_on_restart') is not True:
-        return 0
-    key = hashlib.sha256(normalize_phone(config['expected_number']).encode('ascii')).hexdigest()
-    db = Database(str(STATE / 'refill-transactions.sqlite'))
-    return db.acknowledge_at_restart(key, 'owner_restart_policy_2026-12-14')
+        recovery.previous = None
+        return blocker
+    rid = recovery.candidate(result, blocker, datetime.now(timezone.utc))
+    if rid is None:
+        return blocker
+    try:
+        key = hashlib.sha256(normalize_phone(config['expected_number']).encode('ascii')).hexdigest()
+        db = Database(str(STATE / 'refill-transactions.sqlite'))
+        db.manually_release_unknown(rid, 'lidlconnect', key, 'owner_policy_verified_full_refill_recovery')
+        result['recovery_event'] = 'service_restored_refill_full_origin_unverified'
+        recovery.previous = None
+        return journal_blocker(config)
+    except Exception:
+        return blocker
 
 
 async def check(page, config):
@@ -465,14 +524,22 @@ async def setup(page):
     return config
 
 
+async def provider_error_visible(page):
+    require_origin(page)
+    return any([await node.is_visible()
+                for node in await page.get_by_text("Ein Fehler ist aufgetreten", exact=True).all()])
+
+
+def provider_retry_delay(streak):
+    # Local status polling remains at 20 s; only provider navigation slows.
+    return 20 if streak <= 2 else 60 if streak <= 5 else 120
+
+
 async def apply_booking_preview(page, result):
     """Apply one read-only decision to status and the manual-refill signal."""
     result = dict(result)
     try:
-        error_visible = any([
-            await node.is_visible()
-            for node in await page.get_by_text("Ein Fehler ist aufgetreten", exact=True).all()
-        ])
+        error_visible = await provider_error_visible(page)
         receipt_visible = await page.locator("#notification-box").is_visible()
         decision = preview(result, now=datetime.now(timezone.utc),
                            error_visible=error_visible, receipt_visible=receipt_visible)
@@ -487,7 +554,14 @@ async def apply_booking_preview(page, result):
 async def observe_current_cycle(page, config):
     # The loop already navigated once. A second reload and two 30-second waits
     # would silently defeat the requested 20-second retry cadence.
-    return await apply_booking_preview(page, await wait_account_ready(page, config, timeout=8))
+    try:
+        result = await wait_account_ready(page, config, timeout=8)
+    except Blocked as exc:
+        # Retry delayed tariff mounting in the same page, never a new navigation.
+        if str(exc) != 'element_missing_hidden_or_ambiguous:tariff' or await provider_error_visible(page):
+            raise
+        result = await wait_account_ready(page, config, timeout=4)
+    return await apply_booking_preview(page, result)
 
 
 def warning_for(result):
@@ -508,9 +582,25 @@ async def has_exact_refill_receipt(page):
     return await message.count() == 1 and await message.is_visible()
 
 
+def is_exact_refill_button_label(label):
+    return " ".join((label or "").split()).casefold() in {
+        "refill aktivieren",
+        "datenvolumen per refill wieder auff\u00fcllen",
+    }
+
+
 async def book_local_candidate(page, config, evidence=None):
     if not live_refill_authorized(config):
         return 'authorized_sim_or_tariff_mismatch'
+
+    capture = ReceiptCapture(page)
+
+    async def prepare(button):
+        require_origin(page)
+        await capture.arm(button)
+        if evidence is not None:
+            evidence['confirmation_method'] = 'dom_observer_before_click'
+            write_json(STATE / 'last-refill-attempt.json', evidence)
 
     async def read():
         return await apply_booking_preview(page, await check(page, config))
@@ -525,6 +615,9 @@ async def book_local_candidate(page, config, evidence=None):
                 or await button.get_attribute('aria-disabled') == 'true'
                 or await button.get_attribute('disabled') is not None):
             return None
+        label = await button.get_attribute('aria-label')
+        if not is_exact_refill_button_label(label or await button.inner_text()):
+            return None
         return button
 
     async def confirm():
@@ -533,25 +626,130 @@ async def book_local_candidate(page, config, evidence=None):
         receipt_observed_at = None
         while asyncio.get_running_loop().time() < deadline:
             require_origin(page)
+            captured = await capture.read()
+            if evidence is not None:
+                evidence['capture_clicked'] = bool(captured.get('clicked'))
+                evidence['capture_error_observed'] = bool(captured.get('error_observed'))
+            if captured.get('error_observed'):
+                if evidence is not None:
+                    evidence['confirmation_reason'] = 'provider_error_observed'
+                return {}
             if any([await el.is_visible() for el in
                     await page.get_by_text("Ein Fehler ist aufgetreten", exact=True).all()]):
+                if evidence is not None:
+                    evidence['confirmation_reason'] = 'provider_error_visible'
                 return {}
-            if not saw_receipt and await has_exact_refill_receipt(page):
+            if not saw_receipt and captured.get('clicked') and captured.get('receipt_observed_at'):
                 saw_receipt = True
-                receipt_observed_at = datetime.now(timezone.utc).isoformat()
+                receipt_observed_at = captured['receipt_observed_at']
+                if evidence is not None:
+                    evidence.update(fresh_provider_receipt=True, receipt_observed_at=receipt_observed_at,
+                                    confirmation_text=RECEIPT_TEXT)
+                    write_json(STATE / 'last-refill-attempt.json', evidence)
             if saw_receipt:
                 post = await read()
-                if post['status'] != 'OBSERVING' or post['booking_preview'] == 'portal_error':
+                if post['booking_preview'] == 'portal_error':
+                    if evidence is not None:
+                        evidence['confirmation_reason'] = 'post_receipt_portal_error'
                     return {}
+                if post['status'] != 'OBSERVING':
+                    if evidence is not None:
+                        evidence['confirmation_reason'] = 'post_receipt_read_unverified'
+                    await asyncio.sleep(0.5)
+                    continue
                 if post['booking_preview'] == 'refill_full':
                     return dict(post, fresh_provider_receipt=True, receipt_observed_at=receipt_observed_at,
-                                confirmation_text='Refill erfolgreich ausgef\u00fchrt')
+                                confirmation_text=RECEIPT_TEXT)
             await asyncio.sleep(0.5)
+        if evidence is not None:
+            evidence['confirmation_wait_expired'] = True
+            evidence['confirmation_reason'] = ('receipt_seen_balance_unverified' if saw_receipt else 'no_fresh_receipt')
         return {}
 
     target = normalize_phone(config['expected_number'])
     key = hashlib.sha256(target.encode('ascii')).hexdigest()
-    return await execute_refill(Database(str(STATE / 'refill-transactions.sqlite')), key, read, locate, confirm, evidence)
+    try:
+        outcome = await execute_refill(Database(str(STATE / 'refill-transactions.sqlite')),
+                                       key, read, locate, confirm, evidence, prepare=prepare)
+        if evidence is not None and evidence.get('recharge_id'):
+            evidence['outcome'] = outcome
+            write_json(STATE / 'last-refill-attempt.json', evidence)
+        return outcome
+    finally:
+        await capture.close()
+
+
+class NetworkDiagnostics:
+    """Passive bounded metadata only; never read payloads, cookies or URL paths."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.counts = {}
+        self.dropped = 0
+        self.login_form = None
+        self.login_submitted = False
+        self.navigation_http = None
+        self.retry_after = 0
+        self.console_errors = 0
+        self.page_errors = 0
+
+    def add(self, key):
+        if key in self.counts or len(self.counts) < 64:
+            self.counts[key] = self.counts.get(key, 0) + 1
+        else:
+            self.dropped += 1
+
+    def classify(self, request):
+        from urllib.parse import urlsplit
+        url = urlsplit(request.url)
+        host = url.hostname or ''
+        scope = ('lidl' if host == 'lidl-connect.de' or host.endswith('.lidl-connect.de')
+                 else 'other')
+        kind = request.resource_type
+        if kind not in {'document','xhr','fetch','script','stylesheet','image','font','media','websocket'}:
+            kind = 'other'
+        method = request.method
+        if method not in {'GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS'}:
+            method = 'OTHER'
+        return scope, kind, method
+
+    def response(self, response):
+        try:
+            scope, kind, method = self.classify(response.request)
+            code = int(response.status)
+            if 100 <= code <= 599:
+                self.add(f'{scope}:{kind}:{method}:HTTP_{code}')
+            if scope == 'lidl' and kind in ('xhr', 'fetch', 'document') and code == 429:
+                self.retry_after = max(self.retry_after, retry_after_seconds(response.headers.get('retry-after')))
+        except Exception:
+            self.dropped += 1
+
+    def failed(self, request):
+        try:
+            scope, kind, method = self.classify(request)
+            failure = request.failure
+            allowed = {'net::ERR_ABORTED','net::ERR_FAILED','net::ERR_TIMED_OUT',
+                       'net::ERR_CONNECTION_RESET','net::ERR_CONNECTION_REFUSED',
+                       'net::ERR_NAME_NOT_RESOLVED','net::ERR_INTERNET_DISCONNECTED',
+                       'net::ERR_CERT_AUTHORITY_INVALID','net::ERR_BLOCKED_BY_CLIENT'}
+            label = failure if failure in allowed else 'other'
+            self.add(f'{scope}:{kind}:{method}:FAIL_{label}')
+        except Exception:
+            self.dropped += 1
+
+    def console(self, message):
+        if message.type == 'error':
+            self.console_errors += 1
+
+    def page_error(self, _error):
+        self.page_errors += 1
+
+    def snapshot(self):
+        return dict(http_and_transport=dict(self.counts), dropped=self.dropped,
+                    login_form_visible=self.login_form, login_submitted=self.login_submitted,
+                    navigation_http=self.navigation_http, console_errors=self.console_errors,
+                    page_errors=self.page_errors)
 
 
 async def run(args):
@@ -564,6 +762,21 @@ async def run(args):
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
     except OSError:
         raise SystemExit('Ein Lidl-Watcher oder dessen Einrichtung läuft bereits.')
+    if booking_marker(STATE).exists():
+        raise Blocked('booking_inflight_requires_review')
+    try:
+        hold = ProviderHold(STATE / 'provider-hold.json')
+    except RecoveryStateError as exc:
+        raise Blocked(str(exc)) from None
+    if args.service and not args.once and not args.setup:
+        write_json(STATUS, heartbeat({**report_base(), 'status': 'STARTING',
+                                     'poll_target_seconds': max(20, hold.remaining())}, phase='startup'))
+    if hold.denied:
+        raise Blocked('provider_access_denied_requires_review')
+    if hold.remaining():
+        if args.once or args.configured_setup or args.setup:
+            raise Blocked('provider_error_cooldown')
+        await asyncio.sleep(hold.remaining())
     if not args.setup and not CONFIG.exists():
         write_json(STATUS, {**report_base(), 'status': 'BLOCKED', 'reason': 'setup_required'})
         return 2
@@ -579,30 +792,95 @@ async def run(args):
                 await page.goto(PORTAL, wait_until='domcontentloaded', timeout=45000)
                 config = await setup(page)
             authentication = LoginBackoff()
+            network = NetworkDiagnostics()
+            page.on('response', network.response)
+            page.on('requestfailed', network.failed)
+            page.on('console', network.console)
+            page.on('pageerror', network.page_error)
             notified = False
             last_warning = None
+            recovery = RefillRecovery()
+            context_closed = asyncio.Event()
+            context.on('close', lambda *_: context_closed.set())
             while True:
                 started = asyncio.get_running_loop().time()
-                try:
-                    response = await page.goto(PORTAL, wait_until='domcontentloaded', timeout=15000)
-                    if response is not None and response.status >= 400:
-                        raise Blocked('portal_access_blocked')
-                    # The Angular login form mounts after DOMContentLoaded.
-                    await wait_for_portal_view(page, config)
-                    await authentication.ensure(page, config)
-                    result = await observe_current_cycle(page, config)
-                except Blocked as exc:
-                    result = {**report_base(), 'status': 'BLOCKED', 'reason': str(exc)}
-                except Exception:
-                    result = {**report_base(), 'status': 'BLOCKED', 'reason': 'session_or_portal_unavailable'}
+                if context_closed.is_set():
+                    raise Blocked('browser_context_closed')
+                skipped = hold.denied or hold.remaining() > 0
+                rate_limit = 0
+                denied = False
+                network.reset()
+                if skipped:
+                    # No cached page content is accepted as a fresh observation.
+                    result = {**report_base(), 'status': 'BLOCKED',
+                              'reason': ('provider_access_denied_requires_review' if hold.denied else 'provider_error_cooldown'),
+                              'booking_preview': 'portal_error'}
                 else:
-                    if result['status'] == 'OBSERVING':
-                        await save_session(context, page=page)
-                if 'booking_preview' not in result:
-                    result = await apply_booking_preview(page, result)
+                    try:
+                        if page.is_closed():
+                            page = await context.new_page()
+                            page.set_default_timeout(10000)
+                            page.on('response', network.response)
+                            page.on('requestfailed', network.failed)
+                            page.on('console', network.console)
+                            page.on('pageerror', network.page_error)
+                        response = await page.goto(PORTAL, wait_until='domcontentloaded', timeout=15000)
+                        network.navigation_http = response.status if response is not None else None
+                        if response is not None and response.status >= 400:
+                            denied = response.status in (401, 403)
+                            if response.status == 429:
+                                rate_limit = retry_after_seconds(response.headers.get('retry-after'))
+                            # Persist before any subsequent browser inspection.
+                            hold.fail(minimum=max(120, rate_limit), denied=denied)
+                            raise Blocked('portal_access_blocked')
+                        # The Angular login form mounts after DOMContentLoaded.
+                        await wait_for_portal_view(page, config)
+                        network.login_form = await login_form_visible(page)
+                        if acceptance_read_only(STATE):
+                            if network.login_form:
+                                raise Blocked('manual_login_required')
+                            network.login_submitted = False
+                        else:
+                            network.login_submitted = bool(await authentication.ensure(page, config))
+                        result = await observe_current_cycle(page, config)
+                    except Blocked as exc:
+                        result = {**report_base(), 'status': 'BLOCKED', 'reason': str(exc)}
+                    except Exception:
+                        result = {**report_base(), 'status': 'BLOCKED', 'reason': 'session_or_portal_unavailable'}
+                    if 'booking_preview' not in result:
+                        result = await apply_booking_preview(page, result)
+                    http_codes = [k.rsplit('HTTP_', 1)[-1] for k in network.counts
+                                  if k.startswith(('lidl:xhr:', 'lidl:fetch:')) and ':HTTP_' in k]
+                    denied = denied or any(code in ('401', '403') for code in http_codes)
+                    provider_failed = (result['booking_preview'] == 'portal_error'
+                                       or result.get('reason') == 'portal_access_blocked'
+                                       or denied or '429' in http_codes
+                                       or any(code.startswith('5') for code in http_codes))
+                    if provider_failed:
+                        if result.get('reason') != 'portal_access_blocked':
+                            hold.fail(minimum=max(network.retry_after, 120 if '429' in http_codes else 0), denied=denied)
+                        elif network.retry_after or denied:
+                            hold.extend(minimum=network.retry_after, denied=denied)
+                        result['read_reason'] = result.get('reason')
+                        result.update(status='BLOCKED', booking_preview='portal_error',
+                                      reason='provider_access_denied_requires_review' if hold.denied else 'provider_error_visible')
+                    elif result['status'] == 'OBSERVING':
+                        hold.success()
+                        try:
+                            await save_session(context, page=page)
+                        except Exception:
+                            result['session_save_failed'] = True
+                result['network_diagnostics'] = network.snapshot() if not skipped else None
+                result['provider_error_streak'] = hold.streak
+                result['provider_reload_skipped'] = skipped
+                result['provider_retry_after_seconds'] = hold.remaining()
+                acceptance = acceptance_read_only(STATE)
                 enabled = (args.service and not args.once and not args.setup
-                           and live_refill_authorized(config))
+                           and not acceptance and live_refill_authorized(config))
+                result['acceptance_read_only'] = acceptance
                 blocker = journal_blocker(config) if enabled else None
+                if enabled:
+                    blocker = reconcile_full_refill(config, recovery, result, blocker)
                 if config.get('enable_live_refill') is True and not live_refill_authorized(config):
                     blocker = dict(reason='authorized_sim_or_tariff_mismatch')
                 result.update(booking_module='connected', booking_enabled=enabled,
@@ -614,7 +892,22 @@ async def run(args):
                                   notice=None, manual_refill_url=None)
                 elif enabled and result['booking_preview'] == 'would_book_free_1gb':
                     evidence = {}
-                    booking_result = await book_local_candidate(page, config, evidence)
+                    try:
+                        with BookingGate(STATE / 'booking-watchdog.lock'):
+                            if acceptance_read_only(STATE):
+                                raise BookingGateBusy('acceptance_read_only')
+                            atomic_json(booking_marker(STATE), {'started_at': datetime.now(timezone.utc).isoformat(),
+                                                                'watcher_pid': os.getpid()})
+                            write_json(STATUS, heartbeat({**result, 'poll_target_seconds': 20}, phase='booking'))
+                            booking_result = await book_local_candidate(page, config, evidence)
+                            # Preserve marker if a pending/unknown journal state cannot be checked.
+                            after_blocker = journal_blocker(config)
+                            if not after_blocker or after_blocker.get('reason') == 'unresolved_unknown':
+                                booking_marker(STATE).unlink()
+                            else:
+                                raise Blocked('booking_inflight_requires_review')
+                    except BookingGateBusy:
+                        booking_result = 'watchdog_gate_busy'
                     result.update(booking_result=booking_result, booking_performed=booking_result == 'success',
                                   refill_available=False, notice=None, manual_refill_url=None,
                                   booking_evidence=evidence, booking_ready=False)
@@ -628,14 +921,31 @@ async def run(args):
                         result['booking_blocker'] = journal_blocker(config)
                 interval = poll_interval(result)
                 result['poll_target_seconds'] = interval
+                result = heartbeat(result)
                 write_json(STATUS, result)
                 record_cycle(result)
                 warning, message = warning_for(result)
                 if warning and warning != last_warning:
                     write_json(STATE / 'data-warning.json', dict(at=result['checked_at'], kind=warning, message=message))
-                    notify(message)
+                    try:
+                        notify(message)
+                    except OSError:
+                        pass
+                elif (not warning and result.get('status') == 'OBSERVING'
+                      and result.get('account_verified') is True
+                      and result.get('tariff_matches') is True
+                      and result.get('booking_preview') in {'refill_full', 'would_book_free_1gb', 'free_offer_not_verified'}):
+                    warning_path = STATE / 'data-warning.json'
+                    try:
+                        if warning_path.exists():
+                            prior = json.loads(warning_path.read_text(encoding='utf-8'))
+                            if prior.get('kind') != 'resolved':
+                                write_json(warning_path, dict(at=result['checked_at'], kind='resolved',
+                                                              previous_kind=prior.get('kind')))
+                    except (OSError, ValueError):
+                        pass
                 last_warning = warning
-                available = (result.get('refill_available') is True and result.get('tariff_matches') is True
+                available = (not acceptance and result.get('refill_available') is True and result.get('tariff_matches') is True
                              and result.get('booking_blocker') is None and not enabled)
                 if available and not notified:
                     # Durable local notice plus Windows notification sound. No external messaging.
