@@ -25,7 +25,7 @@ _FRACTION = re.compile(
     re.I,
 )
 _LABELLED_REFILL = re.compile(
-    rf"(?:Restvolumen|Verbleibend(?:es\s+Volumen)?|Noch\s+verfügbar)\s*:?\s*{_QUANTITY}(?![\w/])",
+    rf"\b(?:Restvolumen|Verbleibend(?:es\s+Volumen)?|Noch\s+verfügbar)\s*:?\s*{_QUANTITY}(?!\w|\s*/)",
     re.I,
 )
 
@@ -101,7 +101,7 @@ balance is not added to a field already labelled Gesamtvolumen.
 
     # A used-volume label cannot be turned into remaining volume by subtracting
     # from a nominal offer quantity. Conflicting labels also remain unknown.
-    if re.search(r'\b(?:verbraucht|Verbrauch|genutzt)\b', refill, re.I):
+    if re.search(r'\b(?:verbraucht(?:es|e|er|en|em)?|Verbrauch|genutzt(?:es|e|er|en|em)?)\b', refill, re.I):
         report['refill_fraction_semantics'] = 'usage_label_present'
         report['volume_reason'] = 'refill_usage_is_not_remaining'
         return report

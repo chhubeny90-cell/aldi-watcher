@@ -86,3 +86,19 @@ def test_missing_refill_is_unknown_instead_of_assumed_zero():
     assert not report['refill_display_present']
     assert report['refill_remaining_mb'] is None
     assert report['volume_reason'] == 'refill_card_not_observed'
+
+
+@pytest.mark.parametrize('card', [
+    'Restvolumen 500 MB / 1 GB',
+    'Restvolumen 500 MB/1 GB',
+    'Restvolumen 500 MB\u00a0/\u00a01 GB',
+    'KeinRestvolumen 500 MB',
+    'Verbrauchtes Volumen 1 GB Restvolumen 500 MB',
+    'Genutztes Volumen 1 GB Restvolumen 500 MB',
+])
+def test_ambiguous_refill_does_not_verify_balance(card):
+    report = parse_overview_volume('Verfügbares Gesamtvolumen 2 GB', card)
+    assert report['overview_available_mb'] == 2000
+    assert report['refill_remaining_mb'] is None
+    assert not report['refill_remaining_verified']
+    assert report['combined_remaining_mb'] is None

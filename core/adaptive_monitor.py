@@ -30,7 +30,10 @@ def _positive_burn_rates(samples: list[UsageSample]) -> list[float]:
         consumed = older.remaining_mb - newer.remaining_mb
         # A negative delta normally means a refill/reset happened. Treat it as a
         # new cycle instead of learning a bogus negative consumption rate.
-        if consumed <= 0:
+        if consumed < 0:
+            rates.clear()
+            continue
+        if consumed == 0:
             continue
         rates.append(consumed / elapsed_min)
     return rates

@@ -59,3 +59,14 @@ def test_uses_median_to_reduce_single_spike_noise():
         sample(base, 4, 3700),
     ])
     assert status.burn_rate_mb_per_min == 100
+
+
+def test_reset_discards_old_burn_rate_until_new_consumption():
+    base = datetime(2026, 10, 10)
+    samples = [sample(base, i, mb) for i, mb in enumerate([2000, 1100, 2100, 2100])]
+    status = adaptive_status(samples)
+    assert status.burn_rate_mb_per_min == 0
+    assert status.eta_to_refill_min is None
+    status = adaptive_status(samples + [sample(base, 4, 2090)])
+    assert status.burn_rate_mb_per_min == 10
+    assert status.eta_to_refill_min == 109
