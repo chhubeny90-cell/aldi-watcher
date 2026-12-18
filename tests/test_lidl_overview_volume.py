@@ -91,6 +91,9 @@ def test_missing_refill_is_unknown_instead_of_assumed_zero():
 @pytest.mark.parametrize('card', [
     'Restvolumen 500 MB / 1 GB',
     'Restvolumen 500 MB/1 GB',
+    'Restvolumen 500 MB von 1 GB',
+    'Verbleibend 500 MB ⁄ 1 GB',
+    'Noch verfügbar 500 MB∕1 GB',
     'Restvolumen 500 MB\u00a0/\u00a01 GB',
     'KeinRestvolumen 500 MB',
     'Verbrauchtes Volumen 1 GB Restvolumen 500 MB',

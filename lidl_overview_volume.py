@@ -25,7 +25,8 @@ _FRACTION = re.compile(
     re.I,
 )
 _LABELLED_REFILL = re.compile(
-    rf"\b(?:Restvolumen|Verbleibend(?:es\s+Volumen)?|Noch\s+verfügbar)\s*:?\s*{_QUANTITY}(?!\w|\s*/)",
+    rf"\b(?:Restvolumen|Verbleibend(?:es\s+Volumen)?|Noch\s+verfügbar)\s*:?\s*{_QUANTITY}"
+    r"(?!\w|\s*(?:[/⁄∕]|von\b))",
     re.I,
 )
 

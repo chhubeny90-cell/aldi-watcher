@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from math import isfinite
 from statistics import median
 from typing import Iterable, Optional
 
@@ -44,7 +45,11 @@ def adaptive_status(samples: Iterable[UsageSample], refill_threshold_mb: float =
     if not ordered:
         raise ValueError("at least one usage sample is required")
 
-    remaining = max(0.0, float(ordered[-1].remaining_mb))
+    if not isfinite(refill_threshold_mb) or refill_threshold_mb < 0:
+        raise ValueError("invalid refill threshold")
+    if any(not isfinite(s.remaining_mb) or s.remaining_mb < 0 for s in ordered):
+        raise ValueError("invalid remaining volume")
+    remaining = float(ordered[-1].remaining_mb)
     recent_rates = _positive_burn_rates(ordered[-6:])
     burn_rate = median(recent_rates) if recent_rates else 0.0
 

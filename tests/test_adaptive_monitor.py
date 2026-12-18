@@ -1,10 +1,24 @@
 from datetime import datetime, timedelta
 
+import pytest
+
 from core.adaptive_monitor import UsageSample, adaptive_status
 
 
 def sample(base, minutes, remaining):
     return UsageSample(base + timedelta(minutes=minutes), remaining)
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), float("-inf"), -1])
+def test_invalid_volume_cannot_trigger_refill_or_distort_rate(invalid):
+    base = datetime(2026, 10, 10)
+    bad = sample(base, 0, invalid)
+    good = sample(base, 1, 2000)
+    for history in ([bad], [bad, good]):
+        with pytest.raises(ValueError, match="invalid remaining volume"):
+            adaptive_status(history)
+    with pytest.raises(ValueError, match="invalid refill threshold"):
+        adaptive_status([good], refill_threshold_mb=invalid)
 
 
 def test_idle_monitor_uses_slow_interval():
