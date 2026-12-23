@@ -35,3 +35,17 @@ def test_no_live_action_when_confirmation_fields_are_not_ready(tmp_path):
     assert asyncio.run(execute_refill(db, 'fake-sim', read, locate, confirm)) == 'not_eligible'
     locate.assert_not_awaited()
     confirm.assert_not_awaited()
+
+
+def test_capture_failure_never_clicks_or_repeats(tmp_path):
+    db = Database(str(tmp_path / 'fixture.sqlite'))
+    button = MagicMock(click=AsyncMock())
+    read = AsyncMock(return_value={'booking_preview': 'would_book_free_1gb'})
+    locate = AsyncMock(return_value=button)
+    prepare = AsyncMock(side_effect=RuntimeError('observer_unavailable'))
+    confirm = AsyncMock()
+    args = (db, 'fake-sim', read, locate, confirm)
+    assert asyncio.run(execute_refill(*args, prepare=prepare)) == 'unknown_no_retry'
+    assert asyncio.run(execute_refill(*args, prepare=prepare)) == 'prior_transaction_or_lock'
+    button.click.assert_not_awaited()
+    confirm.assert_not_awaited()
