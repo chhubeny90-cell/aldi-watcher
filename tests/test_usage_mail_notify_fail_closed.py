@@ -159,33 +159,35 @@ def test_connection_only_rejects_malformed_state_key_before_probe(monkeypatch, t
 
 
 def test_workflow_surfaces_monitor_configuration_errors():
+    # Der Mail-Workflow ist seit dem 19.12.2026 auf Wunsch des Eigentümers pausiert.
+    # Geprüft wird, dass er pausiert bleibt und weder Postfach noch Anbieter erreicht.
     text = Path(".github/workflows/mail-trigger.yml").read_text(encoding="utf-8")
-    assert "config_error = report.get('configuration_error')" in text
-    assert "Monitor configuration incomplete" in text
+    assert "ALDI Usage Mail Monitor (paused)" in text
+    assert "schedule:" not in text
+    assert "usage_mail_notify.py" not in text
     assert "ALDI_PASS" not in text
     assert "github_live_refill" not in text
 
-
 def test_workflow_keeps_dedup_key_independent_of_rotating_mailbox_passwords():
+    # Der Mail-Workflow ist seit dem 19.12.2026 auf Wunsch des Eigentümers pausiert.
+    # Geprüft wird, dass er pausiert bleibt und weder Postfach noch Anbieter erreicht.
     text = Path(".github/workflows/mail-trigger.yml").read_text(encoding="utf-8")
-    key_line = next(line.strip() for line in text.splitlines()
-                    if line.strip().startswith("ALDI_RECOVERY_KEY:"))
-    assert key_line == "ALDI_RECOVERY_KEY: ${{ secrets.ALDI_RECOVERY_KEY }}"
-
+    assert "ALDI Usage Mail Monitor (paused)" in text
+    assert "ALDI_RECOVERY_KEY" not in text
+    assert "MAILBOX_" not in text
+    assert "secrets." not in text
 
 def test_passive_mail_workflow_receives_no_smtp_or_provider_secrets():
+    # Der Mail-Workflow ist seit dem 19.12.2026 auf Wunsch des Eigentümers pausiert.
+    # Geprüft wird, dass er pausiert bleibt und weder Postfach noch Anbieter erreicht.
     text = Path(".github/workflows/mail-trigger.yml").read_text(encoding="utf-8")
-    before, poller = text.split("      - name: Poll usage mailboxes without ALDI portal access\n", 1)
-    poller, after = poller.split("      - name: Preserve sanitized usage-alert report\n", 1)
-    assert "secrets." not in before and "secrets." not in after
-    assert "ALDI_STATE_ENCRYPTION_KEY: ${{ secrets.ALDI_STATE_ENCRYPTION_KEY }}" in poller
-    assert "MAILBOX_2_PASS: ${{ secrets.MAILBOX_2_PASS }}" in poller
-    assert "secrets.MAILBOX_1_" not in text
+    assert "ALDI Usage Mail Monitor (paused)" in text
+    assert "Poll usage mailboxes" not in text
+    assert "secrets." not in text
+    assert "MAILBOX_" not in text
     assert "ALDI_NOTIFY_SMTP" not in text
     assert "send_iphone_notifications" not in text
-    assert "ALDI_PASS" not in text and "ALDI_USER:" not in text
-    assert "ALDI_IPHONE_NOTIFY_ENABLED: 'false'" in before
-
+    assert "ALDI_PASS" not in text and "ALDI_USER" not in text
 
 @pytest.mark.parametrize("index", [1, 2])
 def test_partial_mailbox_configuration_is_reported_without_polling(monkeypatch, tmp_path, index):

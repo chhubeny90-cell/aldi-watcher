@@ -9,6 +9,7 @@ import asyncio
 import re
 import math
 from urllib.parse import urlsplit
+from core.database import RechargeLockedError
 from core.lidl_refill import assess_refill, unavailable, configured_selectors
 from typing import Dict, Optional
 from playwright.async_api import async_playwright, Browser, Page
@@ -176,10 +177,54 @@ class LidlConnectWatcher(BaseWatcher):
         except Exception:
             return unavailable("offer_unverified")
 
-    async def _pw_trigger_recharge(self) -> bool:
+    def local_refill_authorization(self):
+        """Load the same private approval used by lidl_local; any error blocks booking."""
+        try:
+            import lidl_local
+            from lidl_observe import normalize_phone
+            config = lidl_local.load_config()
+            if lidl_local.live_refill_authorized(config) is not True:
+                return None
+            if normalize_phone(self.username) != normalize_phone(config["expected_number"]):
+                return None
+            return config
+        except Exception:
+            return None
+
+    async def _local_refill_page_authorized(self):
+        """Verify approval against the full account and tariff shown in the portal."""
+        try:
+            config = self.local_refill_authorization()
+            if config is None or self.page is None:
+                return False
+            from lidl_observe import inspect_page
+            import lidl_local
+            live = await inspect_page(self.page, lidl_local.normalize_phone(config["expected_number"]),
+                                      config["selectors"], identity_only=True)
+            if (live.get("account_verified") is not True
+                    or live.get("status") != "OBSERVING"
+                    or lidl_local.canonical_tariff(live.get("active_tariff")) != "unlimited on demand s"):
+                return False
+            # Reload approval immediately before booking so a revocation takes effect.
+            current = self.local_refill_authorization()
+            return (current is not None
+                    and lidl_local.normalize_phone(current["expected_number"])
+                    == lidl_local.normalize_phone(config["expected_number"]))
+        except Exception:
+            return False
+
+    async def _recharge_once(self):
+        # Block before creating a journal entry when local approval is absent.
+        if self.dry_run or self.local_refill_authorization() is None:
+            raise RechargeLockedError("local_refill_authorization_required")
+        return await super()._recharge_once()
+
+    async def _pw_trigger_recharge(self, recharge_id: Optional[str] = None) -> bool:
         """
         LÃ¶st Nachbuchung via Playwright aus.
         """
+        if self.dry_run or self.local_refill_authorization() is None:
+            return False
         evidence = await self._pw_refill_evidence()
         if not evidence["refill_eligible"] or not self.refill_selectors.get("refill_success"):
             return False
@@ -192,9 +237,25 @@ class LidlConnectWatcher(BaseWatcher):
             usage = await self._pw_check_usage()
             if not self.should_recharge_for_usage(usage):
                 return False
+        if not await self._local_refill_page_authorized():
+            return False
+        try:
+            import lidl_local
+            config = self.local_refill_authorization()
+            gate = await lidl_local.refill_preconditions(
+                self.page, config, phase="legacy_before_click",
+                legacy={"database": self.database, "provider": self.provider_name,
+                        "username": self.username, "selectors": self.refill_selectors,
+                        "recharge_id": recharge_id})
+            if gate["allowed"] is not True:
+                return False
+        except Exception:
+            return False
         try:
             offer = self.page.locator(self.refill_selectors["refill_offer"])
             button = offer.locator(self.refill_selectors["refill_button"])
+            if self.dry_run or self.local_refill_authorization() is None:
+                return False
             await button.click(timeout=10000)
             await success.wait_for(state="visible", timeout=10000)
             text = " ".join((await success.inner_text()).split())
@@ -242,11 +303,13 @@ class LidlConnectWatcher(BaseWatcher):
         """
         if self.dry_run or self.database is None or not recharge_id:
             return False
+        if self.local_refill_authorization() is None:
+            return False
         records = self.database.get_unresolved_recharges(self.provider_name, self.username)
         if not any(record.recharge_id == recharge_id and record.status == "PENDING" for record in records):
             return False
         # A booking may proceed only through the journalled browser path.
-        return await self._pw_trigger_recharge()
+        return await self._pw_trigger_recharge(recharge_id)
 
     async def close(self):
         """SchlieÃ§t Browser und Session."""
@@ -265,7 +328,24 @@ class LidlConnectWatcher(BaseWatcher):
         Override run() fÃ¼r Cleanup.
         """
         try:
+            if not self.dry_run and not getattr(self, "_refill_start_checked", False):
+                self._refill_start_checked = True
+                try:
+                    import lidl_local
+                    try:
+                        config = lidl_local.load_config()
+                    except Exception:
+                        config = {}
+                    await lidl_local.refill_preconditions(
+                        None, config, phase="start",
+                        legacy={"database": self.database, "provider": self.provider_name,
+                                "username": self.username, "selectors": self.refill_selectors})
+                except Exception:
+                    pass  # Every click still requires a fresh four-part check.
             result = await super().run()
+            if (not self.dry_run and result.should_recharge and result.recharge_status == "BLOCKED"
+                    and self.local_refill_authorization() is None):
+                result.error_message = "local_refill_authorization_required"
             return result
         finally:
             await self.close()

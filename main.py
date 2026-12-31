@@ -40,18 +40,22 @@ class AlDiWatcher:
             )
         
         if config.lidl_user and config.lidl_pass:
-            self.watchers.append(
-                LidlConnectWatcher(
-                    config.lidl_user,
-                    config.lidl_pass,
-                    config.threshold_lidl_mb,
-                    config.dry_run,
-                    use_api=config.lidl_use_api,
-                    database=self.db,
-                    refill_selectors=config.lidl_refill_selectors,
-                    refill_mode=config.lidl_refill_mode
-                )
+            # The legacy Lidl plugin enforces the same private approval as lidl_local.py
+            # before every real booking; DRY_RUN=false alone is not sufficient.
+            lidl_watcher = LidlConnectWatcher(
+                config.lidl_user,
+                config.lidl_pass,
+                config.threshold_lidl_mb,
+                config.dry_run,
+                use_api=config.lidl_use_api,
+                database=self.db,
+                refill_selectors=config.lidl_refill_selectors,
+                refill_mode=config.lidl_refill_mode
             )
+            if not config.dry_run and lidl_watcher.local_refill_authorization() is None:
+                print("Lidl: Echte Nachbuchungen sind gesperrt, bis die lokale config.json "
+                      "enable_live_refill: true und eine gueltige live_refill_number_suffix enthaelt.")
+            self.watchers.append(lidl_watcher)
 
     def _setup_signal_handlers(self):
         """Setup für Graceful Shutdown (SIGINT/SIGTERM)."""

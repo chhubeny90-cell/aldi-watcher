@@ -131,16 +131,18 @@ def test_main_workflow_has_no_scheduled_portal_access():
 
 
 def test_usage_mail_monitor_is_notification_only_and_has_no_provider_credentials():
+    # Der Mail-Workflow ist seit dem 19.12.2026 auf Wunsch des Eigentümers pausiert.
+    # Geprüft wird, dass er pausiert bleibt und weder Postfach noch Anbieter erreicht.
     mail = Path('.github/workflows/mail-trigger.yml').read_text(encoding='utf-8')
-    assert "cron: '*/5 * * * *'" in mail
-    assert 'usage_mail_notify.py' in mail
-    assert 'ALDI_RECOVERY_KEY: ${{ secrets.ALDI_RECOVERY_KEY }}' in mail
-    assert 'ALDI_PASS:' not in mail
-    assert 'ALDI_PASS_ENC:' not in mail
-    assert 'ALDI_USER:' not in mail
+    assert 'ALDI Usage Mail Monitor (paused)' in mail
+    assert 'schedule:' not in mail
+    assert 'cron:' not in mail
+    assert 'usage_mail_notify.py' not in mail
+    assert 'secrets.' not in mail
+    assert 'ALDI_PASS' not in mail
+    assert 'ALDI_USER' not in mail
     assert 'repository_dispatch' not in mail
-    assert 'Surface refill-ready mail or mailbox failure' in mail
-
+    assert 'permissions: {}' in mail
 
 def test_authenticated_status_probe_and_live_watchdog_remain_disabled():
     status = Path('.github/workflows/status-probe.yml').read_text(encoding='utf-8')

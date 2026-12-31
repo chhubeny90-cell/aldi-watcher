@@ -23,7 +23,7 @@ $shortcut = $shell.CreateShortcut((Join-Path $startupPath 'LidlWatcher.lnk'))
 $shortcut.TargetPath = $pythonw
 $shortcut.Arguments = '"' + $scriptPath + '" --service'
 $shortcut.WorkingDirectory = $repo
-$shortcut.Description = 'Lidl-Prüfung mit 20-Sekunden-Ziel; Gratis-Refill nur bei lokaler Freigabe'
+$shortcut.Description = 'Lidl-Prüfung im eingestellten Intervall (Standard 5 Minuten); Gratis-Refill nur bei lokaler Freigabe'
 $shortcut.WindowStyle = 7
 $shortcut.Save()
 Start-Process -FilePath $pythonw -ArgumentList ('"' + $scriptPath + '" --service') -WorkingDirectory $repo -WindowStyle Hidden
