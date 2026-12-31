@@ -3,18 +3,124 @@
 Überwachung von Prepaid-Datenvolumen für ALDI TALK und Lidl Connect.
 [Sicherheit und ALDI-Zugriffsgrenzen](SECURITY.md) · [Entwicklung und Konfiguration](DEVELOPERS.md)
 
-## Quickstart (5 Minuten)
+## Was das Tool macht
 
-```bash
-git clone https://github.com/chhubeny90-cell/aldi-watcher.git
-cd aldi-watcher
-pip install -r requirements.txt
-playwright install chromium
+Der aktuell genutzte Teil ist der **lokale Lidl-Connect-Watcher** (`lidl_local.py`). Er läuft auf einem Windows-PC als Hintergrunddienst und
+
+- öffnet regelmäßig das Lidl-Connect-Kundenkonto im Browser,
+- prüft Rufnummer, Tarif und das angezeigte Datenvolumen,
+- erkennt, ob ein **kostenloser 1-GB-Refill** verfügbar ist, und meldet das lokal per Windows-Benachrichtigung,
+- schreibt den letzten Stand nach `%LOCALAPPDATA%\LidlWatcher\status.json`.
+
+Standardmäßig bucht der Watcher **nichts**. Eine automatische Nachbuchung ist nur möglich, wenn sie lokal ausdrücklich freigegeben ist (siehe [Konfiguration](#konfiguration)).
+
+> **Hinweis vom 25.11.2026:** Lidl Connect hat mitgeteilt, dass automatische Refills nicht erwünscht sind. Die offizielle FAQ beschreibt das Nachbuchen als manuellen Schritt in App oder Kundenkonto. Empfehlung: den Watcher nur zum Beobachten nutzen und einen gewünschten Refill selbst im Kundenkonto auslösen. Siehe auch [docs/lidl-observe-only.md](docs/lidl-observe-only.md).
+
+Die ALDI-Automatik und der Mail-Workflow sind deaktiviert bzw. pausiert und werden von dieser Anleitung nicht benötigt.
+
+## Installation unter Windows
+
+Voraussetzung: Windows mit PowerShell 5.1 oder neuer, Python 3.10 oder neuer und Git.
+
+1. Repository holen und in den Ordner wechseln:
+
+   ```powershell
+   git clone https://github.com/chhubeny90-cell/aldi-watcher.git
+   cd aldi-watcher
+   ```
+
+2. Virtuelle Umgebung `.venv-lidl` anlegen und Abhängigkeiten installieren (die Installationsskripte erwarten genau diesen Ordnernamen):
+
+   ```powershell
+   py -m venv .venv-lidl
+   .venv-lidl\Scripts\python.exe -m pip install -r requirements.txt
+   .venv-lidl\Scripts\python.exe -m playwright install chromium
+   ```
+
+3. Einrichtung und Autostart:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install-lidl-local.ps1
+   ```
+
+   Beim ersten Mal öffnet sich ein Browserfenster. Dort einmal manuell im Lidl-Kundenkonto anmelden und den Dialogen folgen (Rufnummer, Tarif und die Anzeigen für Rufnummer, Restvolumen und Tarif auswählen). Die Einrichtung speichert die Angaben in `%LOCALAPPDATA%\LidlWatcher\config.json`.
+
+   Das Skript legt die Verknüpfung `LidlWatcher.lnk` im Windows-Autostart an und startet den Dienst `lidl_local.py --service` versteckt im Hintergrund.
+
+   Ist die Konfiguration schon vorhanden, prüft `install-lidl-local.ps1 -Configured` sie ohne Dialoge.
+
+Die Zugangsdaten für die automatische Neuanmeldung liegen, falls eingerichtet, DPAPI-geschützt in `%LOCALAPPDATA%\LidlWatcher\credentials.dpapi` und sind nur für dasselbe Windows-Benutzerkonto lesbar. Passwörter niemals ins Repository eintragen.
+
+## Konfiguration
+
+Die lokale Konfiguration liegt in `%LOCALAPPDATA%\LidlWatcher\config.json`. Diese Datei gehört nicht ins Repository. Änderungen werden erst nach einem Neustart des Dienstes wirksam.
+
+Beispiel (Platzhalter, keine echten Daten):
+
+```json
+{
+  "expected_number": "015100000000",
+  "expected_tariff": "LIDL Connect Unlimited on Demand S",
+  "selectors": { "account": "...", "remaining": "...", "tariff": "...", "offer": "...", "button": "..." },
+  "poll_interval_seconds": 300,
+  "enable_live_refill": false
+}
 ```
 
-## Kernmodule
-
-| Verzeichnis | Aufgabe |
+| Einstellung | Bedeutung |
 | --- | --- |
-| `core/` | Konfiguration, Credential-Schutz, SQLite-Protokolle und Buchungsjournale |
-| `plugins/` | Gemeinsamer `BaseWatcher` und Provider-Implementierungen für ALDI TALK und Lidl Connect |
+| `poll_interval_seconds` | Abstand zwischen zwei Prüfungen in Sekunden. Standard: `300` (5 Minuten). Erlaubt sind 20 bis 86400. Fehlt der Wert oder ist er ungültig, gelten 5 Minuten. Alternativ kann die Umgebungsvariable `LIDL_POLL_INTERVAL_SECONDS` gesetzt werden; `config.json` hat Vorrang. |
+| `enable_live_refill` | Nur bei genau `true` darf der Dienst einen kostenlosen 1-GB-Refill selbst auslösen. Standard und Empfehlung: `false` bzw. Eintrag weglassen (siehe Hinweis vom 25.11.2026). |
+| `live_refill_number_suffix` | Die letzten vier Ziffern der Rufnummer, für die eine Live-Freigabe gilt. Ohne diesen Wert (oder die Umgebungsvariable `LIDL_LIVE_REFILL_NUMBER_SUFFIX`) bleibt die automatische Nachbuchung gesperrt, auch wenn `enable_live_refill` auf `true` steht. Die Endung muss zur hinterlegten Rufnummer passen; zusätzlich muss der Tarif „Unlimited on Demand S“ sein. |
+
+Der Browser wird nur für die Dauer einer Prüfung gestartet und danach wieder geschlossen. Zwischen den Prüfungen läuft kein Browser.
+
+Weitere Dateien im Ordner `%LOCALAPPDATA%\LidlWatcher`:
+
+| Datei | Inhalt |
+| --- | --- |
+| `status.json` | Ergebnis der letzten Prüfung |
+| `cycles.jsonl` | Kurzes Protokoll der Prüfungen |
+| `last-confirmed-refill.json` | Nachweis des letzten bestätigten Refills |
+| `refill-transactions.sqlite` | Journal der Buchungsversuche; unklare Vorgänge sperren weitere Buchungen |
+| `storage-state.json`, `session-storage.json`, `browser-profile\` | Gespeicherte Anmeldesitzung (privat, nicht weitergeben) |
+
+## Starten und Stoppen
+
+Dienst im Hintergrund starten (wie beim Autostart):
+
+```powershell
+Start-Process .venv-lidl\Scripts\pythonw.exe -ArgumentList '"lidl_local.py" --service' -WorkingDirectory $PWD -WindowStyle Hidden
+```
+
+Einmalige Prüfung ohne Buchung, mit sichtbarer Ausgabe:
+
+```powershell
+.venv-lidl\Scripts\python.exe lidl_local.py --service --once
+```
+
+Stoppen und Autostart-Verknüpfung entfernen:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\stop-lidl-local.ps1
+```
+
+Achtung: `stop-lidl-local.ps1` löscht auch `LidlWatcher.lnk`. Soll der Watcher beim nächsten Anmelden wieder starten, danach `install-lidl-local.ps1 -Configured` ausführen.
+
+Es läuft immer nur ein Watcher gleichzeitig; ein zweiter Start wird durch eine Sperrdatei verhindert.
+
+## Deinstallation
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\uninstall-lidl-local.ps1
+```
+
+Das Skript beendet den Watcher und entfernt `LidlWatcher.lnk` aus dem Autostart. Danach fragt es, ob `%LOCALAPPDATA%\LidlWatcher` (Konfiguration, Sitzung, Journal) gelöscht werden soll. Ohne Rückfrage: `-RemoveData` löscht den Ordner, `-KeepData` behält ihn. Der Repository-Ordner und `.venv-lidl` bleiben erhalten und können anschließend von Hand gelöscht werden.
+
+## Tests
+
+```powershell
+.venv-lidl\Scripts\python.exe -m pytest -q
+```
+
+Die Tests laufen offline und greifen nicht auf Lidl- oder ALDI-Seiten zu. Für die Browser-Tests muss Chromium installiert sein (`playwright install chromium`).

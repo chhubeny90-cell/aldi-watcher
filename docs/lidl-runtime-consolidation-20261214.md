@@ -26,7 +26,7 @@ processes are its virtual-environment parent and interpreter child.
 
 ## Authorized operation
 
-- The existing private `enable_live_refill` remains enabled for SIM ending 9349,
+- The existing private `enable_live_refill` remains enabled for the locally configured SIM suffix,
   with exact full-number verification in the official portal and the S tariff.
 - Target cycle: 20 seconds for healthy reads and portal errors. One navigation
   per cycle, no overlapping checks and no second immediate reload. Slow network,
