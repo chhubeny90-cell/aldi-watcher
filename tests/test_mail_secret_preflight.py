@@ -47,9 +47,12 @@ def test_partial_mailbox_still_warns_and_preserves_fail_closed_monitor(capsys):
     assert "MAILBOX_2_PASS: missing" in out
     assert "::warning" in out
 
+    # Der Mail-Workflow ist seit dem 19.12.2026 auf Wunsch des Eigentümers pausiert.
+    # Geprüft wird, dass er pausiert bleibt und weder Postfach noch Anbieter erreicht.
     workflow = Path(".github/workflows/mail-trigger.yml").read_text(encoding="utf-8")
-    assert "python scripts/mail_secret_preflight.py\n          python usage_mail_notify.py" in workflow
-    assert "continue-on-error: true" in workflow
-    assert "Surface refill-ready mail or mailbox failure" in workflow
-    assert "AUTO_BOOK_ENABLED: 'false'" in workflow
-    assert "ALDI_MAIL_TRIGGER_POLICY: notify_only" in workflow
+    assert "ALDI Usage Mail Monitor (paused)" in workflow
+    assert "scripts/mail_secret_preflight.py" not in workflow
+    assert "usage_mail_notify.py" not in workflow
+    assert "schedule:" not in workflow
+    assert "secrets." not in workflow
+    assert "MAILBOX_" not in workflow

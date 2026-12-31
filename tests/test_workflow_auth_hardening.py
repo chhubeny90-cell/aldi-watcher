@@ -22,13 +22,14 @@ def test_authenticated_account_workflow_remains_disabled():
 def test_mail_monitor_does_not_receive_provider_password():
     text = _workflow("mail-trigger.yml")
 
-    assert "ALDI_RECOVERY_KEY: ${{ secrets.ALDI_RECOVERY_KEY }}" in text
-    assert "ALDI_PASS: ${{ secrets.ALDI_PASS }}" not in text
-    assert "ALDI_PASS_ENC: ${{ secrets.ALDI_PASS_ENC }}" not in text
-    assert "ALDI_USER:" not in text
-    assert "usage_mail_notify.py" in text
+    # Der Mail-Workflow ist seit dem 19.12.2026 auf Wunsch des Eigentümers pausiert.
+    # Geprüft wird, dass er pausiert bleibt und weder Postfach noch Anbieter erreicht.
+    assert "ALDI Usage Mail Monitor (paused)" in text
+    assert "secrets." not in text
+    assert "ALDI_PASS" not in text
+    assert "ALDI_USER" not in text
+    assert "usage_mail_notify.py" not in text
     assert "repository_dispatch" not in text
-
 
 def test_main_workflow_has_no_authenticated_live_refill():
     text = _workflow("run.yml")
@@ -44,15 +45,16 @@ def test_main_workflow_has_no_authenticated_live_refill():
 
 def test_policy_safe_24_7_workflow_cadence_is_preserved():
     mail = _workflow("mail-trigger.yml")
-    assert "cron: '*/5 * * * *'" in mail
-    assert "DRY_RUN: 'true'" in mail
-    assert "AUTO_BOOK_ENABLED: 'false'" in mail
-    assert "ALDI_MAIL_TRIGGER_POLICY: notify_only" in mail
-    assert "ALDI_IPHONE_NOTIFY_ENABLED: 'false'" in mail
+    # Pausierter Mail-Workflow: kein Zeitplan und kein Postfachzugriff.
+    assert "ALDI Usage Mail Monitor (paused)" in mail
+    assert "schedule:" not in mail
+    assert "cron:" not in mail
+    triggers = mail.split("\non:", 1)[1].split("\npermissions:", 1)[0]
+    assert "workflow_dispatch:" in triggers
+    assert "push:" not in triggers and "pull_request:" not in triggers
     assert "schedule:" not in _workflow("run.yml")
     assert "schedule:" not in _workflow("watchdog.yml")
     assert "schedule:" not in _workflow("accounts.yml")
-
 
 def test_24_7_active_workflows_use_node24_compatible_action_generations():
     for name in ("run.yml", "mail-trigger.yml"):
@@ -68,10 +70,9 @@ def test_24_7_active_workflows_use_node24_compatible_action_generations():
     assert "actions/setup-python@v7.1.0" in run
     assert "browser-actions/setup-chrome@v2.2.0" in run
     assert "actions/upload-artifact@v7.0.2" in run
-    assert "actions/checkout@v7.0.1" in mail
-    assert "actions/setup-python@v7.1.0" in mail
-    assert "actions/upload-artifact@v7.0.2" in mail
-
+    # Der pausierte Mail-Workflow lädt keinen Code und keine Actions.
+    assert "ALDI Usage Mail Monitor (paused)" in mail
+    assert "uses:" not in mail
 
 def test_disabled_workflows_have_no_provider_credentials_or_browser_runtime():
     for name in ("accounts.yml", "status-probe.yml", "watchdog.yml"):
