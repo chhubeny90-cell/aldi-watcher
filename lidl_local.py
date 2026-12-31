@@ -27,8 +27,13 @@ CREDENTIALS = STATE / 'credentials.dpapi'
 SESSION = STATE / 'storage-state.json'
 SESSION_STORAGE = STATE / 'session-storage.json'
 SESSION_STORAGE_MARKER = '__lidl_watcher_restore_v1__'
-HEALTHY_POLL_SECONDS = 20
-ERROR_POLL_SECONDS = 20
+# Prüfintervall: Standard 5 Minuten, lokal über config.json oder Umgebung änderbar.
+DEFAULT_POLL_SECONDS = 300
+MIN_POLL_SECONDS = 20
+MAX_POLL_SECONDS = 86400
+POLL_INTERVAL_ENV = 'LIDL_POLL_INTERVAL_SECONDS'
+# Letzte vier Ziffern der freigegebenen Rufnummer; nur lokal hinterlegen.
+LIVE_REFILL_SUFFIX_ENV = 'LIDL_LIVE_REFILL_NUMBER_SUFFIX'
 
 
 def write_json(path, value):
@@ -263,20 +268,47 @@ def canonical_tariff(value):
     return re.sub(r'^lidl connect\s+', '', normalized)
 
 
+def live_refill_number_suffix(config):
+    """Read the locally configured SIM suffix; missing or malformed means no approval."""
+    raw = config.get('live_refill_number_suffix')
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raw = os.environ.get(LIVE_REFILL_SUFFIX_ENV, '')
+    if isinstance(raw, bool) or not isinstance(raw, (str, int)):
+        return None
+    suffix = str(raw).strip()
+    return suffix if re.fullmatch(r'\d{4}', suffix) else None
+
+
 def live_refill_authorized(config):
-    """The live approval is limited to this SIM suffix and the S tariff."""
+    """The live approval is limited to the locally configured SIM suffix and the S tariff."""
     try:
+        suffix = live_refill_number_suffix(config)
         return (config.get('enable_live_refill') is True
-                and normalize_phone(config['expected_number']).endswith('9349')
+                and suffix is not None
+                and normalize_phone(config['expected_number']).endswith(suffix)
                 and canonical_tariff(config['expected_tariff']) == 'unlimited on demand s')
     except (Blocked, KeyError, TypeError, AttributeError):
         return False
 
 
-def poll_interval(result):
-    failed_read = (result.get('status') != 'OBSERVING'
-                   or result.get('booking_preview') in {'portal_error', 'preview_evidence_unavailable'})
-    return ERROR_POLL_SECONDS if failed_read else HEALTHY_POLL_SECONDS
+def configured_poll_seconds(config):
+    """Poll interval from config.json, else the environment, else 5 minutes."""
+    raw = config.get('poll_interval_seconds') if isinstance(config, dict) else None
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raw = os.environ.get(POLL_INTERVAL_ENV, '').strip() or None
+    if raw is None or isinstance(raw, bool):
+        return DEFAULT_POLL_SECONDS
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_POLL_SECONDS
+    if not value.is_integer() or not MIN_POLL_SECONDS <= value <= MAX_POLL_SECONDS:
+        return DEFAULT_POLL_SECONDS
+    return int(value)
+
+
+def poll_interval(result, config=None):
+    return configured_poll_seconds(config)
 
 
 def journal_blocker(config):
@@ -460,7 +492,7 @@ async def setup(page):
             raise Blocked('refill_button_outside_offer')
         selectors['button'] = relative
     write_json(CONFIG, config)
-    messagebox.showinfo('Einrichtung gespeichert', 'Die lokale Sitzung und Auswahl sind gespeichert. Der Watcher liest jetzt alle 60 Sekunden. Status: ' + str(STATUS) + '. Nachbuchungen bleiben manuell.', parent=root)
+    messagebox.showinfo('Einrichtung gespeichert', 'Die lokale Sitzung und Auswahl sind gespeichert. Der Watcher liest jetzt regelmäßig, standardmäßig alle 5 Minuten. Status: ' + str(STATUS) + '. Nachbuchungen bleiben manuell.', parent=root)
     root.destroy()
     return config
 
@@ -570,20 +602,27 @@ async def run(args):
     config = None if args.setup else load_config()
     acknowledged = acknowledge_previous_attempts(config) if args.service and not args.once and config else 0
     async with async_playwright() as pw:
-        context = await pw.chromium.launch_persistent_context(str(STATE / 'browser-profile'), headless=not args.setup)
+        # Der Browser läuft nur während einer Prüfung und wird danach beendet.
+        context = None
+        page = None
+        setup_pending = args.setup
         try:
-            await restore_session(context)
-            page = context.pages[0] if context.pages else await context.new_page()
-            page.set_default_timeout(10000)
-            if args.setup:
-                await page.goto(PORTAL, wait_until='domcontentloaded', timeout=45000)
-                config = await setup(page)
             authentication = LoginBackoff()
             notified = False
             last_warning = None
             while True:
                 started = asyncio.get_running_loop().time()
+                page = None
+                setting_up = setup_pending
                 try:
+                    context = await pw.chromium.launch_persistent_context(str(STATE / 'browser-profile'), headless=not args.setup)
+                    await restore_session(context)
+                    page = context.pages[0] if context.pages else await context.new_page()
+                    page.set_default_timeout(10000)
+                    if setup_pending:
+                        setup_pending = False
+                        await page.goto(PORTAL, wait_until='domcontentloaded', timeout=45000)
+                        config = await setup(page)
                     response = await page.goto(PORTAL, wait_until='domcontentloaded', timeout=15000)
                     if response is not None and response.status >= 400:
                         raise Blocked('portal_access_blocked')
@@ -592,14 +631,22 @@ async def run(args):
                     await authentication.ensure(page, config)
                     result = await observe_current_cycle(page, config)
                 except Blocked as exc:
+                    if setting_up:
+                        raise
                     result = {**report_base(), 'status': 'BLOCKED', 'reason': str(exc)}
                 except Exception:
+                    if setting_up:
+                        raise
                     result = {**report_base(), 'status': 'BLOCKED', 'reason': 'session_or_portal_unavailable'}
                 else:
                     if result['status'] == 'OBSERVING':
                         await save_session(context, page=page)
                 if 'booking_preview' not in result:
-                    result = await apply_booking_preview(page, result)
+                    if page is None:
+                        result = dict(result, booking_preview='preview_evidence_unavailable',
+                                      booking_enabled=False, booking_performed=False)
+                    else:
+                        result = await apply_booking_preview(page, result)
                 enabled = (args.service and not args.once and not args.setup
                            and live_refill_authorized(config))
                 blocker = journal_blocker(config) if enabled else None
@@ -626,7 +673,7 @@ async def run(args):
                         write_json(STATE / 'last-confirmed-refill.json', evidence)
                     elif booking_result in {'unknown_no_retry', 'prior_transaction_or_lock'}:
                         result['booking_blocker'] = journal_blocker(config)
-                interval = poll_interval(result)
+                interval = poll_interval(result, config)
                 result['poll_target_seconds'] = interval
                 write_json(STATUS, result)
                 record_cycle(result)
@@ -646,9 +693,14 @@ async def run(args):
                 notified = available
                 if args.once or args.configured_setup:
                     return 0 if result['status'] == 'OBSERVING' else 2
+                # Sitzung ist gespeichert; Browser bis zur nächsten Prüfung schließen.
+                if context is not None:
+                    await context.close()
+                    context = None
                 await asyncio.sleep(max(0, interval - (asyncio.get_running_loop().time() - started)))
         finally:
-            await context.close()
+            if context is not None:
+                await context.close()
 
 
 def main():
