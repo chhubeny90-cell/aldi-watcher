@@ -300,11 +300,11 @@ def configured_poll_seconds(config):
         return DEFAULT_POLL_SECONDS
     try:
         value = float(raw)
-    except (TypeError, ValueError):
+        if not value.is_integer() or not MIN_POLL_SECONDS <= value <= MAX_POLL_SECONDS:
+            return DEFAULT_POLL_SECONDS
+        return int(value)
+    except (ArithmeticError, TypeError, ValueError, AttributeError):
         return DEFAULT_POLL_SECONDS
-    if not value.is_integer() or not MIN_POLL_SECONDS <= value <= MAX_POLL_SECONDS:
-        return DEFAULT_POLL_SECONDS
-    return int(value)
 
 
 def poll_interval(result, config=None):

@@ -20,8 +20,11 @@ def test_unverified_api_mode_is_rejected_before_any_booking(tmp_path):
         eligible_watcher(tmp_path, True)
 
 
-def test_browser_timeout_after_click_preserves_unknown_and_single_click(tmp_path):
-    from tests.test_lidl_refill_availability import browser_watcher, ELIGIBLE
+from tests.test_lidl_refill_availability import approved_browser  # noqa: F401
+
+
+def test_browser_timeout_after_click_preserves_unknown_and_single_click(tmp_path, approved_browser):
+    from tests.test_lidl_refill_availability import approved_watcher as browser_watcher, ELIGIBLE
     watcher, db, page, offer, button, success = browser_watcher(tmp_path)
     watcher.check_usage = AsyncMock(return_value={"used_mb": 999, "total_mb": 1000, **ELIGIBLE})
     success.wait_for.side_effect = asyncio.TimeoutError()

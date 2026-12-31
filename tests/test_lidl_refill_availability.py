@@ -55,13 +55,39 @@ def browser_watcher(tmp_path, **kwargs):
     tariff, offer = locator('Unlimited on Demand S'), locator(OFFER)
     button = locator('1 GB nachbuchen')
     success = locator('1 GB erfolgreich nachgebucht', visible=False)
+    account = locator('015123456789')
     offer.locator.return_value = button
     page.locator.side_effect = lambda selector: {
         '.active': tariff, '.offer': offer, '.new-success': success,
+        '#local-account': account, '#local-tariff': tariff,
         "input[type='password']": locator(visible=False, count=0),
     }.get(selector, locator('Abmelden'))
     watcher.page = page
     return watcher, db, page, offer, button, success
+
+
+@pytest.fixture
+def approved_browser(tmp_path, monkeypatch):
+    import lidl_local
+    from tests.lidl_legacy_approval import PHONE
+
+    watcher_config = dict(
+        expected_number=PHONE, expected_tariff='LIDL Connect Unlimited on Demand S',
+        selectors={'account': '#local-account', 'remaining': '#local-remaining',
+                   'tariff': '#local-tariff'},
+        enable_live_refill=True, live_refill_number_suffix='6789')
+    path = tmp_path / 'approved-config.json'
+    lidl_local.write_json(path, watcher_config)
+    monkeypatch.setattr(lidl_local, 'CONFIG', path)
+    monkeypatch.delenv(lidl_local.LIVE_REFILL_SUFFIX_ENV, raising=False)
+    return path
+
+
+def approved_watcher(tmp_path):
+    from tests.lidl_legacy_approval import PHONE
+    result = browser_watcher(tmp_path)
+    result[0].username = PHONE
+    return result
 
 
 def test_read_only_eligibility_does_not_click(tmp_path):
@@ -71,8 +97,8 @@ def test_read_only_eligibility_does_not_click(tmp_path):
 
 
 @pytest.mark.parametrize('kind', ['ambiguous', 'hidden', 'disabled', 'aria_disabled', 'paid', 'wrong_origin'])
-def test_browser_rejects_unsafe_candidate(tmp_path, kind):
-    watcher, _, page, offer, button, _ = browser_watcher(tmp_path)
+def test_browser_rejects_unsafe_candidate(tmp_path, kind, approved_browser):
+    watcher, _, page, offer, button, _ = approved_watcher(tmp_path)
     if kind == 'ambiguous':
         button.count.return_value = 2
     elif kind == 'hidden':
@@ -90,8 +116,8 @@ def test_browser_rejects_unsafe_candidate(tmp_path, kind):
     button.click.assert_not_awaited()
 
 
-def test_live_run_persists_pending_before_one_click_and_confirms(tmp_path):
-    watcher, db, _, _, button, success = browser_watcher(tmp_path)
+def test_live_run_persists_pending_before_one_click_and_confirms(tmp_path, approved_browser):
+    watcher, db, _, _, button, success = approved_watcher(tmp_path)
     watcher.check_usage = AsyncMock(return_value={'used_mb': 1, 'total_mb': 1000, **ELIGIBLE})
     async def click(**kwargs):
         assert len(db.get_unresolved_recharges()) == 1
@@ -108,8 +134,8 @@ def test_live_run_persists_pending_before_one_click_and_confirms(tmp_path):
 
 
 @pytest.mark.parametrize('notice', ['Erfolgreich', '2 GB erfolgreich gebucht', '1 GB nicht erfolgreich gebucht', '1 GB und 2 GB erfolgreich gebucht'])
-def test_unspecific_confirmation_is_unknown_and_blocks_second_click(tmp_path, notice):
-    watcher, db, _, _, button, success = browser_watcher(tmp_path)
+def test_unspecific_confirmation_is_unknown_and_blocks_second_click(tmp_path, notice, approved_browser):
+    watcher, db, _, _, button, success = approved_watcher(tmp_path)
     success.inner_text.return_value = notice
     watcher.check_usage = AsyncMock(return_value={'used_mb': 990, 'total_mb': 1000, **ELIGIBLE})
     first = asyncio.run(watcher.run())
@@ -119,15 +145,15 @@ def test_unspecific_confirmation_is_unknown_and_blocks_second_click(tmp_path, no
     button.click.assert_awaited_once()
 
 
-def test_stale_success_notice_does_not_book(tmp_path):
-    watcher, _, _, _, button, success = browser_watcher(tmp_path)
+def test_stale_success_notice_does_not_book(tmp_path, approved_browser):
+    watcher, _, _, _, button, success = approved_watcher(tmp_path)
     success.is_visible.return_value = True
     assert not asyncio.run(watcher._pw_trigger_recharge())
     button.click.assert_not_awaited()
 
 
-def test_direct_booking_cannot_bypass_dry_run_or_journal(tmp_path):
-    watcher, db, _, _, button, _ = browser_watcher(tmp_path)
+def test_direct_booking_cannot_bypass_dry_run_or_journal(tmp_path, approved_browser):
+    watcher, db, _, _, button, _ = approved_watcher(tmp_path)
     assert not asyncio.run(watcher.trigger_recharge())
     assert not asyncio.run(watcher.trigger_recharge('invented'))
     pending = db.begin_recharge(watcher.provider_name, watcher.username)

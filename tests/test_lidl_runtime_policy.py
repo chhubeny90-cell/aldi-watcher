@@ -119,3 +119,23 @@ def test_total_volume_is_decimal_and_requires_source_label(text, expected):
     assert parse_remaining(text, 'Verfügbares Gesamtvolumen')['below_one_gb'] is expected
     with pytest.raises(Blocked):
         parse_remaining(text, 'Unlimited Refill')
+
+
+@pytest.mark.parametrize('value', [
+    10 ** 400, -(10 ** 400), float('nan'), float('inf'), float('-inf'),
+    [], {}, {'seconds': 300}, b'\xff',
+])
+def test_unconvertible_poll_interval_falls_back_to_default(monkeypatch, value):
+    monkeypatch.delenv(lidl_local.POLL_INTERVAL_ENV, raising=False)
+    assert lidl_local.poll_interval({}, {'poll_interval_seconds': value}) == 300
+
+
+def test_huge_json_poll_interval_falls_back_to_default(monkeypatch):
+    import json
+    monkeypatch.delenv(lidl_local.POLL_INTERVAL_ENV, raising=False)
+    config = json.loads('{"poll_interval_seconds": 1' + '0' * 400 + '}')
+    assert lidl_local.configured_poll_seconds(config) == 300
+    monkeypatch.setenv(lidl_local.POLL_INTERVAL_ENV, '9' * 400)
+    assert lidl_local.configured_poll_seconds({}) == 300
+    for boundary in (20, 86400):
+        assert lidl_local.configured_poll_seconds({'poll_interval_seconds': boundary}) == boundary

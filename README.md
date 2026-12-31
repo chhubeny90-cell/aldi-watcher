@@ -73,6 +73,10 @@ Beispiel (Platzhalter, keine echten Daten):
 | `enable_live_refill` | Nur bei genau `true` darf der Dienst einen kostenlosen 1-GB-Refill selbst auslösen. Standard und Empfehlung: `false` bzw. Eintrag weglassen (siehe Hinweis vom 25.11.2026). |
 | `live_refill_number_suffix` | Die letzten vier Ziffern der Rufnummer, für die eine Live-Freigabe gilt. Ohne diesen Wert (oder die Umgebungsvariable `LIDL_LIVE_REFILL_NUMBER_SUFFIX`) bleibt die automatische Nachbuchung gesperrt, auch wenn `enable_live_refill` auf `true` steht. Die Endung muss zur hinterlegten Rufnummer passen; zusätzlich muss der Tarif „Unlimited on Demand S“ sein. |
 
+**Hinweis zum Update:** War `enable_live_refill` in einer bestehenden Konfiguration bereits auf `true` gesetzt, bleibt die automatische Nachbuchung nach dem Update gesperrt, bis in `%LOCALAPPDATA%\LidlWatcher\config.json` die passende `live_refill_number_suffix` eingetragen ist (alternativ über die Umgebungsvariable `LIDL_LIVE_REFILL_NUMBER_SUFFIX`). Empfehlung: für den reinen Beobachtungsbetrieb `enable_live_refill` auf `false` setzen.
+
+Der alte Watcher (`main.py` mit `plugins/lidl_connect.py`) nutzt dieselbe lokale Freigabe zusätzlich zu `DRY_RUN=false` und `AUTO_BOOK_ENABLED=true`. Er bucht nur, wenn Anmeldenummer, angezeigtes Konto und Tarif S zur lokalen Konfiguration passen. Fehlt die lokale Konfiguration oder ist sie ungültig, bleibt die Buchung gesperrt; die Beobachtung und der Trockenlauf bleiben möglich.
+
 Der Browser wird nur für die Dauer einer Prüfung gestartet und danach wieder geschlossen. Zwischen den Prüfungen läuft kein Browser.
 
 Weitere Dateien im Ordner `%LOCALAPPDATA%\LidlWatcher`:
@@ -90,7 +94,7 @@ Weitere Dateien im Ordner `%LOCALAPPDATA%\LidlWatcher`:
 Dienst im Hintergrund starten (wie beim Autostart):
 
 ```powershell
-Start-Process .venv-lidl\Scripts\pythonw.exe -ArgumentList '"lidl_local.py" --service' -WorkingDirectory $PWD -WindowStyle Hidden
+Start-Process "$PWD\.venv-lidl\Scripts\pythonw.exe" -ArgumentList ('"' + (Join-Path $PWD 'lidl_local.py') + '" --service') -WorkingDirectory $PWD -WindowStyle Hidden
 ```
 
 Einmalige Prüfung ohne Buchung, mit sichtbarer Ausgabe:
@@ -115,7 +119,7 @@ Es läuft immer nur ein Watcher gleichzeitig; ein zweiter Start wird durch eine 
 powershell -ExecutionPolicy Bypass -File .\uninstall-lidl-local.ps1
 ```
 
-Das Skript beendet den Watcher und entfernt `LidlWatcher.lnk` aus dem Autostart. Danach fragt es, ob `%LOCALAPPDATA%\LidlWatcher` (Konfiguration, Sitzung, Journal) gelöscht werden soll. Ohne Rückfrage: `-RemoveData` löscht den Ordner, `-KeepData` behält ihn. Der Repository-Ordner und `.venv-lidl` bleiben erhalten und können anschließend von Hand gelöscht werden.
+Das Skript beendet den Watcher dieses Repositorys, auch wenn er mit relativem Pfad gestartet wurde, und entfernt `LidlWatcher.lnk` aus dem Autostart. Prozesse anderer Kopien bleiben unberührt. Kann ein Prozess nicht eindeutig zugeordnet werden, wird dieser nicht beendet; die Deinstallation bricht dann ab, bevor sie etwas ändert. Stoppen und Deinstallieren benötigen dafür gemeinsam `lidl-local-processes.ps1` im selben Ordner. Danach fragt es, ob `%LOCALAPPDATA%\LidlWatcher` (Konfiguration, Sitzung, Journal) gelöscht werden soll. Ohne Rückfrage: `-RemoveData` löscht den Ordner, `-KeepData` behält ihn. Der Repository-Ordner und `.venv-lidl` bleiben erhalten und können anschließend von Hand gelöscht werden.
 
 ## Tests
 

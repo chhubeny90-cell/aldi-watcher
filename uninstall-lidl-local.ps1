@@ -5,16 +5,21 @@ $ErrorActionPreference = 'Stop'
 
 if ($RemoveData -and $KeepData) { throw 'Bitte nur -RemoveData oder -KeepData angeben, nicht beides.' }
 
-$scriptPath = Join-Path $PSScriptRoot 'lidl_local.py'
 $startupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'LidlWatcher.lnk'
 $statePath = Join-Path $env:LOCALAPPDATA 'LidlWatcher'
 
-# 1. Laufenden Watcher beenden (nur Prozesse, die genau dieses Skript ausführen).
+# Vor allen Aenderungen pruefen, welche Prozesse eindeutig zu diesem Repository gehoeren.
+. (Join-Path $PSScriptRoot 'lidl-local-processes.ps1')
+$selection = Get-LidlProcessSelection -Repo $PSScriptRoot -Processes @(Get-CimInstance Win32_Process)
+if (@($selection.Unknown).Count -gt 0) {
+    $ids = (@($selection.Unknown) | ForEach-Object { $_.ProcessId }) -join ', '
+    throw "Nicht eindeutig zuordenbare Lidl-Watcher-Prozesse (PID: $ids). Es wurde nichts beendet oder geloescht. Bitte im Task-Manager pruefen und danach erneut ausfuehren."
+}
+
+# 1. Laufenden Watcher beenden (nur Prozesse, die genau dieses Skript ausfuehren).
 $stopped = 0
-Get-CimInstance Win32_Process | Where-Object {
-    $_.Name -in @('python.exe', 'pythonw.exe') -and $_.CommandLine -and $_.CommandLine.Contains($scriptPath)
-} | ForEach-Object {
-    Stop-Process -Id $_.ProcessId -Force
+foreach ($process in $selection.Matched) {
+    Stop-Process -Id $process.ProcessId -Force
     $stopped++
 }
 Write-Host "Beendete Watcher-Prozesse: $stopped"
