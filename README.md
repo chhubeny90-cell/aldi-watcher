@@ -77,6 +77,8 @@ Beispiel (Platzhalter, keine echten Daten):
 
 Der alte Watcher (`main.py` mit `plugins/lidl_connect.py`) nutzt dieselbe lokale Freigabe zusätzlich zu `DRY_RUN=false` und `AUTO_BOOK_ENABLED=true`. Er bucht nur, wenn Anmeldenummer, angezeigtes Konto und Tarif S zur lokalen Konfiguration passen. Fehlt die lokale Konfiguration oder ist sie ungültig, bleibt die Buchung gesperrt; die Beobachtung und der Trockenlauf bleiben möglich.
 
+**Bestätigung ohne Volumenänderung:** Meldet das Portal „Refill erfolgreich ausgeführt“, die Refill-Kachel bleibt aber zum Beispiel bei 0,8 von 1 GB, gilt die Nachbuchung nicht als bestätigt. Ein vom Watcher ausgelöster Versuch wird als unklar gespeichert und nicht wiederholt. Wurde die Bestätigung nur beobachtet, merkt sich der Watcher das in `refill-receipt-hold.json` und löst auch dann keine weitere automatische Nachbuchung aus, wenn die Bestätigung später verschwindet und die Kachel weiter unter 1 GB steht. Die Sperre endet erst, wenn die Kachel 1000 MB anzeigt. `enable_live_refill` bleibt standardmäßig aus.
+
 Der Browser wird nur für die Dauer einer Prüfung gestartet und danach wieder geschlossen. Zwischen den Prüfungen läuft kein Browser.
 
 Weitere Dateien im Ordner `%LOCALAPPDATA%\LidlWatcher`:
@@ -87,6 +89,7 @@ Weitere Dateien im Ordner `%LOCALAPPDATA%\LidlWatcher`:
 | `cycles.jsonl` | Kurzes Protokoll der Prüfungen |
 | `last-confirmed-refill.json` | Nachweis des letzten bestätigten Refills |
 | `refill-transactions.sqlite` | Journal der Buchungsversuche; unklare Vorgänge sperren weitere Buchungen |
+| `refill-receipt-hold.json` | Merkt eine Erfolgsmeldung, nach der die Refill-Kachel nicht auf 1 GB gestiegen ist; sperrt weitere automatische Nachbuchungen |
 | `storage-state.json`, `session-storage.json`, `browser-profile\` | Gespeicherte Anmeldesitzung (privat, nicht weitergeben) |
 
 ## Starten und Stoppen

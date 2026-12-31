@@ -311,6 +311,32 @@ def poll_interval(result, config=None):
     return configured_poll_seconds(config)
 
 
+
+def update_receipt_hold(result, receipt_seen):
+    """Remember a success receipt that did not fill the refill tile.
+
+    A later cycle must not click again just because the receipt disappeared
+    while the displayed refill stayed below 1 GB. The hold ends only when the
+    refill tile itself shows 1000 MB.
+    """
+    path = STATE / 'refill-receipt-hold.json'
+    tile = result.get('refill_tile_display_mb')
+    if tile == 1000 and result.get('refill_fraction_denominator_mb') in (1000, None):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return False
+    if receipt_seen and result.get('status') == 'OBSERVING' and tile != 1000:
+        write_json(path, {
+            'reason': 'refill_receipt_without_volume_change',
+            'refill_tile_display_mb': tile,
+            'observed_at': result.get('observed_at') or result.get('checked_at'),
+        })
+        return True
+    return path.is_file()
+
+
 def journal_blocker(config):
     """Keep unresolved operations visible without retrying the booking path."""
     try:
@@ -652,12 +678,27 @@ async def run(args):
                 blocker = journal_blocker(config) if enabled else None
                 if config.get('enable_live_refill') is True and not live_refill_authorized(config):
                     blocker = dict(reason='authorized_sim_or_tariff_mismatch')
+                receipt_seen = False
+                if page is not None:
+                    try:
+                        receipt_seen = await has_exact_refill_receipt(page)
+                    except Exception:
+                        receipt_seen = False
+                receipt_hold = update_receipt_hold(result, receipt_seen)
+                if receipt_hold and blocker is None:
+                    blocker = dict(reason='refill_receipt_without_volume_change')
                 result.update(booking_module='connected', booking_enabled=enabled,
                               booking_ready=enabled and blocker is None and result['booking_preview'] == 'would_book_free_1gb',
                               booking_blocker=blocker)
                 result['prior_attempts_acknowledged_on_restart'] = acknowledged
                 if blocker is not None:
-                    result.update(booking_result='prior_transaction_or_lock' if enabled else 'authorization_blocked',
+                    if blocker.get('reason') == 'refill_receipt_without_volume_change':
+                        booking_block = 'receipt_without_volume_change'
+                    elif enabled:
+                        booking_block = 'prior_transaction_or_lock'
+                    else:
+                        booking_block = 'authorization_blocked'
+                    result.update(booking_result=booking_block,
                                   notice=None, manual_refill_url=None)
                 elif enabled and result['booking_preview'] == 'would_book_free_1gb':
                     evidence = {}
