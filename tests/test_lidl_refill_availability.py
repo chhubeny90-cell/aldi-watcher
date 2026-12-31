@@ -57,7 +57,14 @@ def browser_watcher(tmp_path, **kwargs):
     success = locator('1 GB erfolgreich nachgebucht', visible=False)
     account = locator('015123456789')
     offer.locator.return_value = button
+    card = locator('400 MB / 1 GB Unlimited Refill 400 MB Danach immer kostenlos aufladbar.')
+    notification = locator(visible=False, count=0)
+    errors = MagicMock()
+    errors.all = AsyncMock(return_value=[])
+    page.get_by_text.return_value = errors
     page.locator.side_effect = lambda selector: {
+        '#local-card': card, '#local-remaining': locator('Verfügbares Gesamtvolumen 400 MB'),
+        '#notification-box': notification,
         '.active': tariff, '.offer': offer, '.new-success': success,
         '#local-account': account, '#local-tariff': tariff,
         "input[type='password']": locator(visible=False, count=0),
@@ -73,12 +80,17 @@ def approved_browser(tmp_path, monkeypatch):
 
     watcher_config = dict(
         expected_number=PHONE, expected_tariff='LIDL Connect Unlimited on Demand S',
+        volume_layout='overview-v2-separated',
         selectors={'account': '#local-account', 'remaining': '#local-remaining',
-                   'tariff': '#local-tariff'},
+                   'tariff': '#local-tariff', 'offer': '.offer', 'button': '.refill',
+                   'refill_card': '#local-card'},
         enable_live_refill=True, live_refill_number_suffix='6789')
     path = tmp_path / 'approved-config.json'
     lidl_local.write_json(path, watcher_config)
     monkeypatch.setattr(lidl_local, 'CONFIG', path)
+    state = tmp_path / 'local-state'
+    state.mkdir()
+    monkeypatch.setattr(lidl_local, 'STATE', state)
     monkeypatch.delenv(lidl_local.LIVE_REFILL_SUFFIX_ENV, raising=False)
     return path
 

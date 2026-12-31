@@ -353,12 +353,8 @@ def journal_blocker(config):
 
 
 def acknowledge_previous_attempts(config):
-    """Apply the owner's restart policy without claiming provider success."""
-    if not live_refill_authorized(config) or config.get('acknowledge_unknown_on_restart') is not True:
-        return 0
-    key = hashlib.sha256(normalize_phone(config['expected_number']).encode('ascii')).hexdigest()
-    db = Database(str(STATE / 'refill-transactions.sqlite'))
-    return db.acknowledge_at_restart(key, 'owner_restart_policy_2026-12-14')
+    """A restart never releases unresolved bookings; the hold remains."""
+    return 0
 
 
 async def check(page, config):
@@ -566,6 +562,297 @@ async def has_exact_refill_receipt(page):
     return await message.count() == 1 and await message.is_visible()
 
 
+DEFAULT_REFILL_REMAINING_THRESHOLD_MB = 500
+
+
+def refill_remaining_threshold(config):
+    """Configured booking threshold; invalid values block booking."""
+    import math
+    raw = config.get('refill_remaining_threshold_mb', DEFAULT_REFILL_REMAINING_THRESHOLD_MB)
+    if type(raw) not in (int, float):
+        return None
+    try:
+        if not math.isfinite(raw) or not 0 < raw <= 1000:
+            return None
+    except OverflowError:
+        return None
+    return raw
+
+
+def _free_one_gb_problem(texts):
+    """Return a fixed reason unless every visible offer text is exactly one free GB."""
+    from decimal import Decimal
+    from lidl_refill_display_notice import _CARD
+
+    for original in texts:
+        text = ' '.join((original or '').split())
+        card = _CARD.fullmatch(text)
+        if card:
+            left_n, left_u, size_n, size_u, label_n, label_u, terms = card.groups()
+            def mb(n, u):
+                return Decimal(n.replace(',', '.')) * (1000 if u.upper() == 'GB' else 1)
+            if mb(size_n, size_u) != 1000 or mb(left_n, left_u) != mb(label_n, label_u):
+                return 'angebot_nicht_eindeutig_1_gb'
+            text = terms or ''
+
+        for token in re.findall(r'([\d.,]+)\s*(?:GB|MB)\b', text, re.I):
+            if (re.fullmatch(r'\d+(?:[.,]\d+)?', token) is None
+                    or re.fullmatch(r'[1-9]\d{0,2}\.\d{3}', token)):
+                return 'angebot_nicht_eindeutig_1_gb'
+        for n, unit in re.findall(r'([+-]?\d+(?:[.,]\d+)?)\s*(GB|MB)\b', text, re.I):
+            amount = Decimal(n.replace(',', '.').lstrip('+')) if not n.startswith('-') else Decimal(n.replace(',', '.'))
+            if amount * (1000 if unit.upper() == 'GB' else 1) != 1000:
+                return 'angebot_nicht_genau_1_gb'
+
+        if re.search(r'\d\s*(?:TB|KB|KiB|MiB|GiB|TiB|Bytes?)\b', text, re.I):
+            return 'angebot_nicht_eindeutig_1_gb'
+        if re.search(r'nicht\s+(?:kostenlos|gratis|gebührenfrei)|kostenpflichtig|\bkosten\b|\bkostet\b|'
+                     r'\bgebühr|\bentgelt|\baufpreis|\bzuzahlung|\bbezahlt|\bkaufen\b|\bAbo\b|'
+                     r'\bmonatlich\b|automatische Verlängerung', text, re.I):
+            return 'preisbedingung_widerspruechlich'
+        if re.search(r'[$£]|\b(?:USD|CHF|GBP|Cent|ct)\b', text, re.I):
+            return 'waehrung_nicht_eindeutig'
+
+        zero = r'0+(?:[.,]0{1,2})?'
+        currency = r'(?:€|EUR\b|Euro\b)'
+        remaining = re.sub(r'(?<![\w.,+\-−])' + zero + r'\s*' + currency, ' ', text, flags=re.I)
+        remaining = re.sub(currency + r'\s*' + zero + r'(?![\w.,])', ' ', remaining, flags=re.I)
+        if re.search(currency, remaining, re.I):
+            prices = re.findall(r'([+\-−]?\d+(?:[.,]\d+)?)\s*' + currency, remaining, re.I)
+            prices += re.findall(currency + r'\s*([+\-−]?\d+(?:[.,]\d+)?)', remaining, re.I)
+            if prices and any(re.fullmatch(r'\+?\d+(?:[.,]\d+)?', p) and Decimal(p.replace(',', '.').lstrip('+')) > 0 for p in prices):
+                return 'preis_ueber_null'
+            return 'preis_nicht_eindeutig'
+        without_volume = re.sub(r'[+-]?\d+(?:[.,]\d+)?\s*(?:GB|MB)\b', ' ', remaining, flags=re.I)
+        if re.search(r'\d+[.,]\d{1,2}(?!\d)', without_volume):
+            return 'preis_nicht_eindeutig'
+        if re.search(r'\bpreis\b', remaining, re.I) and not re.search(currency, text, re.I):
+            return 'preis_nicht_eindeutig'
+    return None
+
+
+def _log_refill_preconditions(phase, checks, allowed):
+    path = STATE / 'refill-preconditions.jsonl'
+    entries = []
+    labels = {
+        'sim': 'SIM/Rufnummer',
+        'volume': 'Restvolumen',
+        'offer': 'Angebot 1 GB für 0,00 €',
+        'duplicate': 'Doppelbuchungsschutz',
+    }
+    for key, label in labels.items():
+        ok, reason = checks[key]
+        entries.append({'check': key, 'status': 'OK' if ok else 'FEHLT', 'reason': reason,
+                        'message': f'{label}: {"OK" if ok else "FEHLT"} – {reason}'})
+    try:
+        STATE.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size >= 5000000:
+            path.replace(STATE / 'refill-preconditions.previous.jsonl')
+        with path.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps({'checked_at': datetime.now(timezone.utc).isoformat(),
+                                     'phase': phase, 'allowed': allowed, 'checks': entries},
+                                    ensure_ascii=False) + '\n')
+        return True
+    except OSError:
+        return False
+
+
+async def refill_preconditions(page, config, phase='before_click', legacy=None):
+    """All four proofs are mandatory before any refill click and after every start.
+
+    Read-only with respect to bookings: this function never clicks and never
+    releases a journal entry or a receipt hold.
+    """
+    import math
+    checks = {
+        'sim': (False, 'rufnummer_nicht_geprueft'),
+        'volume': (False, 'restvolumen_nicht_geprueft'),
+        'offer': (False, 'angebot_nicht_geprueft'),
+        'duplicate': (False, 'journal_nicht_geprueft'),
+    }
+    config = config if isinstance(config, dict) else {}
+    enabled = live_refill_authorized(config)
+    current = None
+
+    # A revocation written to disk must also stop a click by an already running service.
+    config_current = True
+    if phase != 'start':
+        try:
+            current = load_config()
+            config_current = (
+                live_refill_authorized(current)
+                and normalize_phone(current['expected_number']) == normalize_phone(config['expected_number'])
+            )
+        except Exception:
+            config_current = False
+
+    suffix = None
+    sim_config = False
+    try:
+        suffix = live_refill_number_suffix(config)
+        sim_config = bool(suffix and re.fullmatch(r'[0-9]{4}', suffix)
+                          and normalize_phone(config['expected_number']).endswith(suffix))
+    except Exception:
+        sim_config = False
+    checks['sim'] = (sim_config, 'rufnummer_passt_zur_freigegebenen_endung' if sim_config
+                     else 'rufnummer_oder_freigegebene_endung_fehlt_oder_passt_nicht')
+
+    result = None
+    if page is not None:
+        try:
+            require_origin(page)
+            result = await apply_booking_preview(page, await check(page, config))
+        except Exception:
+            result = None
+
+    if sim_config:
+        if phase == 'start' and page is None:
+            checks['sim'] = (False, 'portal_beim_start_noch_nicht_gelesen')
+        elif not result or result.get('account_verified') is not True:
+            checks['sim'] = (False, 'portal_konto_nicht_bestaetigt')
+        elif result.get('status') != 'OBSERVING' or result.get('tariff_matches') is not True:
+            checks['sim'] = (False, 'portal_konto_oder_tarif_nicht_bestaetigt')
+        else:
+            checks['sim'] = (True, 'portal_konto_und_freigegebene_endung_passen')
+
+    threshold = refill_remaining_threshold(config)
+    if current is not None:
+        current_threshold = refill_remaining_threshold(current)
+        if current_threshold is None:
+            threshold = None
+        elif threshold is not None:
+            threshold = min(threshold, current_threshold)
+
+    if threshold is None:
+        checks['volume'] = (False, 'refill_remaining_threshold_mb_ungueltig')
+    elif not result or result.get('status') != 'OBSERVING':
+        checks['volume'] = (False, 'keine_frische_portallesung')
+    else:
+        try:
+            volume = result.get('refill_tile_display_mb')
+            observed = datetime.fromisoformat(result['observed_at'])
+            age = (datetime.now(timezone.utc) - observed).total_seconds()
+            if (type(volume) not in (int, float) or not math.isfinite(volume)
+                    or not 0 <= volume <= 1000
+                    or result.get('refill_fraction_numerator_mb') != volume
+                    or result.get('refill_fraction_denominator_mb') != 1000
+                    or result.get('refill_reason') == 'refill_volume_conflicting'):
+                checks['volume'] = (False, 'refill_kachel_nicht_eindeutig')
+            elif not 0 <= age <= 180:
+                checks['volume'] = (False, 'refill_kachel_veraltet')
+            elif volume < threshold and volume < 1000:
+                checks['volume'] = (True, f'{volume:g} MB liegt unter {threshold:g} MB')
+            else:
+                checks['volume'] = (False, f'{volume:g} MB liegt nicht unter {threshold:g} MB')
+        except Exception:
+            checks['volume'] = (False, 'refill_kachel_nicht_eindeutig')
+
+    if page is None:
+        checks['offer'] = (False, 'kein_frisches_angebot_gelesen')
+    elif not result:
+        checks['offer'] = (False, 'angebot_nicht_lesbar')
+    else:
+        try:
+            selectors = config['selectors']
+            offer = await unique(page, selectors.get('offer') or '')
+            button = await unique(offer, selectors.get('button') or '')
+            card = await unique(page, selectors.get('refill_card') or '')
+            offer_text = await offer.inner_text()
+            card_text = await card.inner_text()
+            button_text = await button.inner_text()
+            from lidl_refill_display_notice import _CARD
+            if not _CARD.fullmatch(' '.join(card_text.split())):
+                raise ValueError('card')
+            # The surrounding offer may contain the whole card; inspect its remaining context.
+            context_text = ' '.join(offer_text.split())
+            normalized_card = ' '.join(card_text.split())
+            if context_text == normalized_card:
+                context_text = ''
+            elif normalized_card in context_text:
+                context_text = context_text.replace(normalized_card, ' ')
+            texts = [card_text, context_text, button_text]
+            for attribute in ('aria-label', 'title'):
+                value = await button.get_attribute(attribute)
+                if value:
+                    texts.append(value)
+            if legacy is not None:
+                legacy_selectors = legacy['selectors']
+                legacy_offer = await unique(page, legacy_selectors.get('refill_offer') or '')
+                texts.append(await legacy_offer.inner_text())
+                legacy_button = legacy_offer.locator(legacy_selectors.get('refill_button') or '')
+                if await legacy_button.count() != 1:
+                    raise ValueError('button')
+                texts.append(await legacy_button.inner_text())
+            disabled = (await button.get_attribute('disabled')) is not None
+            aria = (await button.get_attribute('aria-disabled')) == 'true'
+            usable = bool(await button.is_enabled()) and not disabled and not aria
+            shown, available, reason = refill_notice_from_card(
+                result.get('active_tariff') or '', card_text, button_text, usable)
+            problem = _free_one_gb_problem(texts)
+            if problem:
+                checks['offer'] = (False, problem)
+            elif not usable:
+                checks['offer'] = (False, 'nachbuchungsbutton_deaktiviert')
+            elif not available or reason != 'free_one_gb_button_available':
+                checks['offer'] = (False, 'kostenloses_1_gb_angebot_nicht_bestaetigt:' + str(reason))
+            elif result.get('booking_preview') in {'portal_error', 'preview_evidence_unavailable'}:
+                checks['offer'] = (False, 'portal_oder_angebot_nicht_lesbar')
+            else:
+                checks['offer'] = (True, 'genau_1_gb_kostenlos')
+        except Exception:
+            checks['offer'] = (False, 'angebot_fehlt_oder_nicht_eindeutig')
+
+    try:
+        key = hashlib.sha256(normalize_phone(config['expected_number']).encode('ascii')).hexdigest()
+        journal = STATE / 'refill-transactions.sqlite'
+        reason = None
+        hold = STATE / 'refill-receipt-hold.json'
+        if os.path.lexists(hold):
+            reason = 'refill_receipt_hold_aktiv'
+        db = Database(str(journal)) if journal.exists() else None
+        if journal.is_symlink():
+            raise ValueError('symlink')
+        if db is not None and reason is None:
+            blocking = db.get_blocking_recharges('lidlconnect', key)
+            if blocking:
+                reason = 'journal_' + blocking[0].status.lower()
+            if reason is None:
+                from datetime import timedelta
+                cutoff = (datetime.now() - timedelta(seconds=60)).isoformat()
+                with db._connect() as conn:
+                    recent = conn.execute(
+                        "SELECT 1 FROM recharges WHERE provider='lidlconnect' AND username=? "
+                        "AND status='SUCCESS' AND updated_at>=? LIMIT 1", (key, cutoff)).fetchone()
+                if recent:
+                    reason = 'letzte_erfolgreiche_buchung_noch_zu_frisch'
+        if reason is None and legacy is not None:
+            records = legacy['database'].get_unresolved_recharges(legacy['provider'], legacy['username'])
+            others = [r for r in records if r.recharge_id != legacy.get('recharge_id')]
+            if others:
+                reason = 'altes_journal_' + others[0].status.lower()
+            elif legacy.get('recharge_id') and not any(
+                    r.recharge_id == legacy['recharge_id'] and r.status == 'PENDING' for r in records):
+                reason = 'alter_buchungsvorgang_nicht_reserviert'
+        if reason is None and page is not None:
+            notification = page.locator('#notification-box')
+            if await notification.count() > 0 and await notification.is_visible():
+                if (result is not None and result.get('refill_tile_display_mb') != 1000
+                        and await has_exact_refill_receipt(page)):
+                    update_receipt_hold(result, True)
+                reason = 'portal_meldung_vorhanden'
+        checks['duplicate'] = (reason is None, reason or 'keine_laufende_oder_ungeklaerte_buchung')
+    except Exception:
+        checks['duplicate'] = (False, 'journal_oder_sperre_nicht_lesbar')
+
+    allowed = enabled and config_current and all(ok is True for ok, _ in checks.values())
+    logged = _log_refill_preconditions(phase, checks, allowed)
+    if not logged:
+        allowed = False
+    return {'allowed': allowed,
+            'checks': {k: {'status': 'OK' if ok else 'FEHLT', 'reason': reason}
+                       for k, (ok, reason) in checks.items()}}
+
+
 async def book_local_candidate(page, config, evidence=None):
     if not live_refill_authorized(config):
         return 'authorized_sim_or_tariff_mismatch'
@@ -607,9 +894,16 @@ async def book_local_candidate(page, config, evidence=None):
             await asyncio.sleep(0.5)
         return {}
 
+    async def before_click():
+        gate = await refill_preconditions(page, config, phase='before_click')
+        if evidence is not None:
+            evidence['preconditions'] = gate['checks']
+        return gate['allowed'] is True
+
     target = normalize_phone(config['expected_number'])
     key = hashlib.sha256(target.encode('ascii')).hexdigest()
-    return await execute_refill(Database(str(STATE / 'refill-transactions.sqlite')), key, read, locate, confirm, evidence)
+    return await execute_refill(Database(str(STATE / 'refill-transactions.sqlite')), key, read, locate, confirm, evidence,
+                                before_click=before_click)
 
 
 async def run(args):
@@ -627,6 +921,8 @@ async def run(args):
         return 2
     config = None if args.setup else load_config()
     acknowledged = acknowledge_previous_attempts(config) if args.service and not args.once and config else 0
+    if args.service and not args.once and config:
+        await refill_preconditions(None, config, phase='start')
     async with async_playwright() as pw:
         # Der Browser läuft nur während einer Prüfung und wird danach beendet.
         context = None
@@ -636,6 +932,7 @@ async def run(args):
             authentication = LoginBackoff()
             notified = False
             last_warning = None
+            restart_check_pending = bool(args.service and not args.once)
             while True:
                 started = asyncio.get_running_loop().time()
                 page = None
@@ -687,6 +984,13 @@ async def run(args):
                 receipt_hold = update_receipt_hold(result, receipt_seen)
                 if receipt_hold and blocker is None:
                     blocker = dict(reason='refill_receipt_without_volume_change')
+                if restart_check_pending:
+                    restart_check_pending = False
+                    restart_gate = await refill_preconditions(page, config, phase='restart')
+                    result['restart_refill_preconditions'] = restart_gate['checks']
+                    if (enabled and result.get('booking_preview') == 'would_book_free_1gb'
+                            and not restart_gate['allowed'] and blocker is None):
+                        blocker = dict(reason='refill_preconditions_failed')
                 result.update(booking_module='connected', booking_enabled=enabled,
                               booking_ready=enabled and blocker is None and result['booking_preview'] == 'would_book_free_1gb',
                               booking_blocker=blocker)
@@ -694,6 +998,8 @@ async def run(args):
                 if blocker is not None:
                     if blocker.get('reason') == 'refill_receipt_without_volume_change':
                         booking_block = 'receipt_without_volume_change'
+                    elif blocker.get('reason') == 'refill_preconditions_failed':
+                        booking_block = 'refill_preconditions_failed'
                     elif enabled:
                         booking_block = 'prior_transaction_or_lock'
                     else:

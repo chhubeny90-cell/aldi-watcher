@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from core.database import RechargeLockedError
 
 
-async def execute_refill(db, account_key, read, locate, confirm, evidence=None):
+async def execute_refill(db, account_key, read, locate, confirm, evidence=None, before_click=None):
     '''Revalidate under the account lock; never retry a click or an unknown outcome.'''
     try:
         with db.account_lock('lidlconnect', account_key):
@@ -15,6 +15,8 @@ async def execute_refill(db, account_key, read, locate, confirm, evidence=None):
             button = await locate()
             if button is None:
                 return 'button_unverified'
+            if before_click is not None and await before_click() is not True:
+                return 'refill_preconditions_failed'
             rid = db.begin_recharge('lidlconnect', account_key, recent_success_guard_seconds=60)
             if evidence is not None:
                 evidence.update(recharge_id=rid, refill_before_mb=before.get('refill_tile_display_mb'),

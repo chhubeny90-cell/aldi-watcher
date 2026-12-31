@@ -219,7 +219,7 @@ class LidlConnectWatcher(BaseWatcher):
             raise RechargeLockedError("local_refill_authorization_required")
         return await super()._recharge_once()
 
-    async def _pw_trigger_recharge(self) -> bool:
+    async def _pw_trigger_recharge(self, recharge_id: Optional[str] = None) -> bool:
         """
         LÃ¶st Nachbuchung via Playwright aus.
         """
@@ -238,6 +238,18 @@ class LidlConnectWatcher(BaseWatcher):
             if not self.should_recharge_for_usage(usage):
                 return False
         if not await self._local_refill_page_authorized():
+            return False
+        try:
+            import lidl_local
+            config = self.local_refill_authorization()
+            gate = await lidl_local.refill_preconditions(
+                self.page, config, phase="legacy_before_click",
+                legacy={"database": self.database, "provider": self.provider_name,
+                        "username": self.username, "selectors": self.refill_selectors,
+                        "recharge_id": recharge_id})
+            if gate["allowed"] is not True:
+                return False
+        except Exception:
             return False
         try:
             offer = self.page.locator(self.refill_selectors["refill_offer"])
@@ -297,7 +309,7 @@ class LidlConnectWatcher(BaseWatcher):
         if not any(record.recharge_id == recharge_id and record.status == "PENDING" for record in records):
             return False
         # A booking may proceed only through the journalled browser path.
-        return await self._pw_trigger_recharge()
+        return await self._pw_trigger_recharge(recharge_id)
 
     async def close(self):
         """SchlieÃ§t Browser und Session."""
@@ -316,6 +328,20 @@ class LidlConnectWatcher(BaseWatcher):
         Override run() fÃ¼r Cleanup.
         """
         try:
+            if not self.dry_run and not getattr(self, "_refill_start_checked", False):
+                self._refill_start_checked = True
+                try:
+                    import lidl_local
+                    try:
+                        config = lidl_local.load_config()
+                    except Exception:
+                        config = {}
+                    await lidl_local.refill_preconditions(
+                        None, config, phase="start",
+                        legacy={"database": self.database, "provider": self.provider_name,
+                                "username": self.username, "selectors": self.refill_selectors})
+                except Exception:
+                    pass  # Every click still requires a fresh four-part check.
             result = await super().run()
             if (not self.dry_run and result.should_recharge and result.recharge_status == "BLOCKED"
                     and self.local_refill_authorization() is None):
